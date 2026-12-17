@@ -1,4 +1,4 @@
--- PIXEL HUB v3.6 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.7 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -311,10 +311,10 @@ register("boost","Mining Boost","Activate ready 2x boost",0.5,function(m)
         if os.clock()-boostLast>=5 then boostLast=os.clock(); emit(m,b) end
     else status(m,"Waiting for ready boost") end
 end)
--- 7. MOTHER LODE. Independent overlay; experimental 3x local tap frequency, no bursts.
-register("lode","Mother Lode","Independent | 3x tap target",0.01,function(m)
+-- 7. MOTHER LODE. One attempt per Heartbeat; no catch-up bursts.
+register("lode","Mother Lode","Independent | every frame",0,function(m)
     local gui=find(pg,"MotherLode")
-    if not visible(gui) then m.lodeButton=nil; status(m,"Waiting for Mother Lode"); return end
+    if not visible(gui) then m.lodeButton=nil; m.next=os.clock()+0.1; status(m,"Waiting for Mother Lode"); return end
     local ev=m.lodeEvent
     if ev then
         local t=workspace:GetServerTimeNow()
@@ -337,7 +337,7 @@ register("lode","Mother Lode","Independent | 3x tap target",0.01,function(m)
         m.lodeButton=b
     end
     if b and screen(b) then
-        status(m,string.format("Hitting | %.2f taps/s target",1/m.tapGap)); pacedTap(m,b)
+        status(m,"Hitting | every frame"); emit(m,b)
     else status(m,"Lode button not found") end
 end)
 -- v2: load the game's existing client modules (no remote lookup or bypass).
@@ -408,7 +408,7 @@ local function positiveRate(v,fallback)
     return type(v)=="number" and v>0 and v<math.huge and v or fallback
 end
 hub.modules.boss.tapGap=positiveRate(Adventure.Boss.hitCooldown,0.15)
-hub.modules.lode.tapGap=1/(3*positiveRate(Dig.Lode.rate,8))
+hub.modules.lode.nativeRate=positiveRate(Dig.Lode.rate,8) -- server configuration, not local tap target
 -- Observe native event timestamps / HP; do not send additional remote calls.
 do
     local m=hub.modules.lode
@@ -1479,7 +1479,7 @@ register("collectbrew","Auto Collect","Collect only finished brew",1.5,function(
     act(m,"brewCollect")
 end)
 -- Coordinate native button, one shop purchase per button cycle, timed potions, and native auto-sell.
-hub.potions={normal={},rush={}}
+hub.potions={normal={},rush={},always={}}
 local boostCycle={key=nil,bought=false,attempted=false,lastNow=0}
 local function boostState(s)
     local now=Store.now()
@@ -1529,41 +1529,89 @@ register("shopboost","Candy Boost","80 canes / once per native cooldown",2,funct
     if ok~=nil then boostCycle.attempted=true end -- do not retry an uncertain purchase
     if ok then boostCycle.bought=true; status(m,"Purchased once") end
 end)
--- One dose per selected potion per active window. Overlap never doubles consumption.
-local potionWindows={normal={key=nil,done={}},rush={key=nil,done={}}}
-local function potionWindow(k,key)
-    local w=potionWindows[k]
-    if w.key~=key then w.key=key; w.done={} end
-    return w
-end
-register("potions","Auto Drink","Selected timed potions / boost or Gold Rush",1.5,function(m)
-    local s=Store.state; if not s then return end
-    local now,b,active,rush=boostState(s)
-    local normal=potionWindow("normal",active and b.untilT or nil)
-    local gold=potionWindow("rush",rush and RSStorage:GetAttribute("EventEnd") or nil)
-    if not active and not rush then status(m,"Waiting for boost / Gold Rush"); return end
-    local waiting=false
-    for _,r in ipairs(Alchemy.Recipes) do
-        local n=active and hub.potions.normal[r.id] and not normal.done[r.id]
-        local g=rush and hub.potions.rush[r.id] and not gold.done[r.id]
-        if r.buff and (n or g) then
-            if (s.buffs and s.buffs[r.id] or 0)>now then
-                if n then normal.done[r.id]=true end
-                if g then gold.done[r.id]=true end
-            elseif hub.v3.available(s,r.id,false)>0 then
-                status(m,"Drinking "..recipeName(r.id))
-                local ok=act(m,"drinkBuff",r.id)
-                -- If the request was sent but its result is uncertain, do not consume twice.
-                if ok~=nil then
-                    if n then normal.done[r.id]=true end
-                    if g then gold.done[r.id]=true end
-                end
-                return
-            else waiting=true end
-        end
+-- Maintenance takes precedence over one-dose-per-event modes.
+do
+    local potionWindows={normal={key=nil,done={}},rush={key=nil,done={}}}
+    local pending={}
+    local function potionWindow(k,key)
+        local w=potionWindows[k]
+        if w.key~=key then w.key=key; w.done={} end
+        return w
     end
-    status(m,waiting and "Selected potion unavailable" or "Selected potions handled / none selected")
-end)
+    function hub.hasMaintainedPotion()
+        for id,on in pairs(hub.potions.always) do
+            local r=Alchemy.ById[id]
+            if on and r and r.buff then return true end
+        end
+        return false
+    end
+    local function maintenanceDue(r,remaining)
+        local dose=(tonumber(r.mins) or 0)*60
+        local cap=tonumber(Alchemy.MaxBuffSeconds) or 7200
+        if dose<=0 or cap<=0 then return false end
+        return remaining<=math.max(0,math.min(dose,cap-dose))
+    end
+    register("potions","Auto Drink","Event doses or continuous effects",1.5,function(m)
+        local s=Store.state; if not s or type(s.materials)~="table" then return end
+        local now,b,active,rush=boostState(s)
+        local normal=potionWindow("normal",active and b.untilT or nil)
+        local gold=potionWindow("rush",rush and RSStorage:GetAttribute("EventEnd") or nil)
+        local waiting,held,maintained=false,false,false
+        local due=nil
+        for _,r in ipairs(Alchemy.Recipes) do
+            if r.buff and hub.potions.always[r.id] then
+                maintained=true
+                local expiry=tonumber(s.buffs and s.buffs[r.id]) or 0
+                local remaining=math.max(0,expiry-now)
+                local p=pending[r.id]
+                if p and p.awaiting and expiry>p.expiry then pending[r.id]=nil; p=nil end
+                if p and not p.awaiting and os.clock()>=p.retryAt then pending[r.id]=nil; p=nil end
+                if p then held=true
+                elseif maintenanceDue(r,remaining) then
+                    if hub.v3.available(s,r.id,false)>=1 then
+                        if not due or remaining<due.remaining then due={r=r,expiry=expiry,remaining=remaining} end
+                    else waiting=true end
+                end
+            end
+        end
+        if due then
+            local r=due.r
+            status(m,"Extending effect: "..recipeName(r.id))
+            local ok,res=act(m,"drinkBuff",r.id)
+            if ok~=nil then
+                if ok or not (res and res.ok==false and res.msg and res.msg~="Connection problem") then
+                    pending[r.id]={awaiting=true,expiry=due.expiry}
+                else pending[r.id]={awaiting=false,retryAt=os.clock()+15} end
+            end
+            return
+        end
+        if not m.maintenanceOnly then
+            for _,r in ipairs(Alchemy.Recipes) do
+                local n=active and hub.potions.normal[r.id] and not normal.done[r.id]
+                local g=rush and hub.potions.rush[r.id] and not gold.done[r.id]
+                if r.buff and not hub.potions.always[r.id] and not pending[r.id] and (n or g) then
+                    if (s.buffs and s.buffs[r.id] or 0)>now then
+                        if n then normal.done[r.id]=true end
+                        if g then gold.done[r.id]=true end
+                    elseif hub.v3.available(s,r.id,false)>0 then
+                        status(m,"Drinking "..recipeName(r.id))
+                        local ok=act(m,"drinkBuff",r.id)
+                        if ok~=nil then
+                            if n then normal.done[r.id]=true end
+                            if g then gold.done[r.id]=true end
+                        end
+                        return
+                    else waiting=true end
+                end
+            end
+        end
+        if held then status(m,"Waiting for effect confirmation")
+        elseif waiting then status(m,maintained and "Effect reserve: waiting for potions" or "Selected potion unavailable")
+        elseif maintained then status(m,"Continuous effects maintained")
+        elseif not active and not rush then status(m,"Waiting for boost / Gold Rush")
+        else status(m,"Selected potions handled / none selected") end
+    end,function() pending={} end)
+end
 local function anyPotion(s,now)
     for id,untilT in pairs(s.buffs or {}) do
         local r=Alchemy.ById[id]
@@ -2757,11 +2805,21 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.6: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.7: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["Independent | every frame"]="Независимо; каждый кадр",
+        ["Hitting | every frame"]="Удары каждый кадр",
+        ["Event doses or continuous effects"]="По событиям или постоянный эффект",
+        ["Automatic potion use"]="Автоупотребление зелий",
+        ["Always"]="Всегда",
+        ["Always: renew with one dose of time left. Requires Auto Drink and available potions."]="Всегда: продление при остатке в одну дозу. Нужны автозелья и запас зелий.",
+        ["Extending effect"]="Продление эффекта",
+        ["Waiting for effect confirmation"]="Ожидание подтверждения эффекта",
+        ["Effect reserve: waiting for potions"]="Запас эффекта: ожидание зелий",
+        ["Continuous effects maintained"]="Постоянные эффекты поддерживаются",
         ["Auto Replay"]="Автоповтор рейда",
         ["Repeat completed raids as party leader"]="Повтор рейда, если ты лидер группы",
         ["Raid event monitor unavailable"]="Монитор рейда недоступен",
@@ -3589,7 +3647,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.6  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.7  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -3750,24 +3808,35 @@ local bar=new("Frame",brewInfo,{Position=UDim2.fromOffset(11,58),Size=UDim2.from
 local fill=new("Frame",bar,{Size=UDim2.fromScale(0,1),BackgroundColor3=C.accent,BorderSizePixel=0}); corner(fill,4)
 local potionRows={}
 local potionPanel=panel(ap,250,14)
-label(potionPanel,"Drink on mining boost",11,5,280,22,14,C.accent,true)
-label(potionPanel,"Potion",11,29,150,20,11,C.muted)
-label(potionPanel,"2x boost",174,29,60,20,11,C.muted)
-label(potionPanel,"3x rush",237,29,60,20,11,C.muted)
+label(potionPanel,"Automatic potion use",11,5,280,22,14,C.accent,true)
+label(potionPanel,"Potion",11,29,108,20,11,C.muted)
+label(potionPanel,"2x",125,29,53,20,11,C.muted)
+label(potionPanel,"3x",185,29,53,20,11,C.muted)
+label(potionPanel,"Always",245,29,53,20,11,C.muted)
 local pi=0
 for _,r in ipairs(Alchemy.Recipes) do
     if r.buff then
         pi=pi+1
-        local y=50+(pi-1)*32
-        label(potionPanel,recipeName(r.id),11,y,160,29,12,C.text)
-        for j,k in ipairs({"normal","rush"}) do
-            local b=btn(potionPanel,"OFF",174+(j-1)*62,y,56,28,C.off)
-            table.insert(potionRows,{b=b,id=r.id,k=k})
-            connect(b.Activated,function() hub.potions[k][r.id]=not hub.potions[k][r.id] end)
+        local y=50+(pi-1)*44
+        local name=label(potionPanel,recipeName(r.id),11,y,110,22,11,C.text)
+        name.TextWrapped=true; name.TextTruncate=Enum.TextTruncate.None
+        local timer=label(potionPanel,"--",11,y+23,110,17,10,C.muted)
+        for j,k in ipairs({"normal","rush","always"}) do
+            local b=btn(potionPanel,"OFF",123+(j-1)*59,y+4,55,30,C.off)
+            table.insert(potionRows,{b=b,id=r.id,k=k,timer=j==1 and timer or nil})
+            connect(b.Activated,function()
+                hub.potions[k][r.id]=not hub.potions[k][r.id]
+                hub.modules.potions.next=0
+                hub.v3.queueChanged()
+            end)
         end
     end
 end
-potionPanel.Size=UDim2.new(1,-5,0,58+pi*32)
+do
+    local tip=label(potionPanel,"Always: renew with one dose of time left. Requires Auto Drink and available potions.",11,52+pi*44,280,42,10,C.muted)
+    tip.TextWrapped=true; tip.TextTruncate=Enum.TextTruncate.None
+end
+potionPanel.Size=UDim2.new(1,-5,0,99+pi*44)
 fold(ap,potionPanel,"Potion use / boost settings",14,false)
 do
     local F=require(cfg.Forging)
@@ -4153,7 +4222,7 @@ do
     label(diag,"Compatibility & recent errors",11,5,280,22,12,C.accent,true)
     local diagText=textBlock(diag,"",11,32,280,179,11,C.muted)
     fold(st,diag,"Diagnostics",4,false)
-    if type(V.savedPotions)=="table" then for _,k in ipairs({"normal","rush"}) do if type(V.savedPotions[k])=="table" then for id,on in pairs(V.savedPotions[k]) do if Alchemy.ById[id] then hub.potions[k][id]=on==true end end end end end
+    if type(V.savedPotions)=="table" then for _,k in ipairs({"normal","rush","always"}) do if type(V.savedPotions[k])=="table" then for id,on in pairs(V.savedPotions[k]) do if Alchemy.ById[id] then hub.potions[k][id]=on==true end end end end end
     if type(V.savedRecipe)=="number" and Alchemy.Recipes[V.savedRecipe] then hub.selectedRecipe=V.savedRecipe end
     if type(V.savedBatch)=="number" and table.find(Alchemy.Batches,V.savedBatch) then hub.batch=V.savedBatch end
     local lastSlow=0; local refreshCounter=0
@@ -4235,7 +4304,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.6  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.7  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -4291,12 +4360,16 @@ connect(close.Activated,hub.Stop)
 local function run(m,dt)
     if not hub.alive or (not m.enabled and not m.cleanup and not (m.id=="forge" and hub.smithControlsForge())) or m.busy then return end
     if hub.v3.blockedQueue(m.id) then status(m,"Interrupted order: review queues in Settings"); return end
-    if hub.v3.siegeActive and hub.v3.siegeActive() and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then status(m,"Paused for Frost Siege"); return end
+    m.maintenanceOnly=false
+    local maintain=m.id=="potions" and hub.hasMaintainedPotion()
+    if hub.v3.siegeActive and hub.v3.siegeActive() and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
+        if maintain then m.maintenanceOnly=true else status(m,"Paused for Frost Siege"); return end
+    end
     if (raidRoot() or (hub.raidReplayPending and hub.raidReplayPending())) and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
-        status(m,"Paused for raid"); return
+        if maintain then m.maintenanceOnly=true else status(m,"Paused for raid"); return end
     end
     if m.id~="forge" and m.id~="smith" and m.id~="smithnative" and m.id~="race" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending and (inForge() or inRace() or hub.nativeCraftBusy()) then
-        status(m,"Paused for minigame"); return
+        if maintain then m.maintenanceOnly=true else status(m,"Paused for minigame"); return end
     end
     m.busy=true
     local ok,err=pcall(m.step,m,dt)
@@ -4398,7 +4471,16 @@ connect(RS.Heartbeat,function(dt)
         if selected=="Alchemy" and not collapsed then
         choose.Text=recipeName(Alchemy.Recipes[hub.selectedRecipe].id)..(dropdownOpen and "  ^" or "  v")
         for k,b in pairs(batchBtns) do b.BackgroundColor3=k==hub.batch and C.on or C.off end
-        for _,r in ipairs(potionRows) do local on=hub.potions[r.k][r.id]; r.b.Text=on and "ON" or "OFF"; r.b.BackgroundColor3=on and C.on or C.off end
+        for _,r in ipairs(potionRows) do
+            local on=hub.potions[r.k][r.id]
+            r.b.Text=on and "ON" or "OFF"; r.b.BackgroundColor3=on and C.on or C.off
+            if r.timer then
+                local s=Store.state
+                local left=s and math.max(0,(tonumber(s.buffs and s.buffs[r.id]) or 0)-Store.now()) or 0
+                local count=s and (s.materials and s.materials[r.id] or 0) or 0
+                r.timer.Text=string.format("%d:%02d | x%d",math.floor(left/60),math.floor(left%60),count)
+            end
+        end
         redrawQueue()
         end
         if selected=="Forge" and not collapsed then hub.drawSmith() end
@@ -4416,7 +4498,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.6] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.7] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
