@@ -1,4 +1,4 @@
--- PIXEL HUB v3.5 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.6 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -311,8 +311,8 @@ register("boost","Mining Boost","Activate ready 2x boost",0.5,function(m)
         if os.clock()-boostLast>=5 then boostLast=os.clock(); emit(m,b) end
     else status(m,"Waiting for ready boost") end
 end)
--- 7. MOTHER LODE. Independent overlay; obey native per-player rate.
-register("lode","Mother Lode","Independent | native max rate",0.05,function(m)
+-- 7. MOTHER LODE. Independent overlay; experimental 3x local tap frequency, no bursts.
+register("lode","Mother Lode","Independent | 3x tap target",0.01,function(m)
     local gui=find(pg,"MotherLode")
     if not visible(gui) then m.lodeButton=nil; status(m,"Waiting for Mother Lode"); return end
     local ev=m.lodeEvent
@@ -408,7 +408,7 @@ local function positiveRate(v,fallback)
     return type(v)=="number" and v>0 and v<math.huge and v or fallback
 end
 hub.modules.boss.tapGap=positiveRate(Adventure.Boss.hitCooldown,0.15)
-hub.modules.lode.tapGap=1/positiveRate(Dig.Lode.rate,8)
+hub.modules.lode.tapGap=1/(3*positiveRate(Dig.Lode.rate,8))
 -- Observe native event timestamps / HP; do not send additional remote calls.
 do
     local m=hub.modules.lode
@@ -2312,6 +2312,117 @@ do
         status(m,"Revive taps sent | awaiting confirmation")
     end,function() sent=weak() end)
     hub.modules.raidrevive.tapGap=positiveRate(Delve.ReviveTapGap,0.12)
+
+    -- Replay is armed only by a real raid end packet; no auto-join or auto-invite.
+    local replay,party,original=nil,nil,nil
+    local replayRemote=find(find(RSStorage,"Remotes"),"Delve")
+    local function topRaidOverlay()
+        local top
+        if not Popup.root then return nil end
+        for _,o in ipairs(Popup.root:GetChildren()) do
+            if o:IsA("TextButton") and visible(o) and o.ZIndex>=50 then
+                if not top or o.ZIndex>=top.ZIndex then top=o end
+            end
+        end
+        return top
+    end
+    local function raidTitle(o,title)
+        if not o then return false end
+        for _,d in ipairs(o:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text==title and d.Parent and d.Parent:GetAttribute("Skin")=="banner" then return true end
+        end
+        return false
+    end
+    local function resultOverlay(o,won)
+        if not o or o.ZIndex~=50 then return false end
+        if not won then return raidTitle(o,"DEFEATED") end
+        for _,diff in ipairs(Delve.Diffs) do
+            if raidTitle(o,diff.name.." CLEARED!") then return true end
+        end
+        return false
+    end
+    local function raidEggOverlay(o)
+        if not o or o.ZIndex~=80 then return false end
+        for _,d in ipairs(o:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text:match("^RAID GIFTED YOU %d+ EGGS!$") then return true end
+        end
+        return false
+    end
+    local function rosterKey(p)
+        if type(p)~="table" or type(p.members)~="table" then return nil end
+        local ids={}
+        for _,v in ipairs(p.members) do
+            if type(v)~="table" or v.id==nil then return nil end
+            ids[#ids+1]=tostring(v.id)
+        end
+        table.sort(ids); return table.concat(ids,",")
+    end
+    local function replayStop(m,msg)
+        replay=nil; status(m,msg); m.replayHalted=true
+    end
+    local repeatRaid=register("raidrepeat","Auto Replay","Repeat completed raids as party leader",0.25,function(m)
+        local a=replay
+        if not replayRemote then status(m,"Raid event monitor unavailable"); return end
+        if not a then
+            if not m.replayHalted then status(m,raidRoot() and "Waiting for raid result" or "Start the first raid manually") end
+            return
+        end
+        local now=os.clock()
+        if now-a.ended>90 then replayStop(m,"Raid replay timed out; start manually"); return end
+        if now<a.next or raidRoot() or not hub.layoutReady() then return end
+        local o=topRaidOverlay()
+        if raidEggOverlay(o) and a.rewardPet then
+            local b=byText(o,"OK")
+            if b and not a.eggPressed and emit(m,b) then a.eggPressed=true; a.next=now+0.6 end
+            status(m,"Waiting for raid pet reward"); return
+        end
+        if resultOverlay(o,a.won) then
+            if not a.resultPressed then
+                local b=byText(o,a.won and "AWESOME!" or "OK")
+                if b and emit(m,b) then a.resultPressed=true; a.next=now+0.7 end
+            end
+            status(m,"Closing raid result"); return
+        end
+        if not o then status(m,"Waiting for raid lobby"); return end
+        if not raidTitle(o,"ABYSSAL RAID") then status(m,"Waiting for other dialog"); return end
+        if a.startPressed then status(m,"Waiting for raid start"); return end
+        if not party then
+            if byText(o,"CREATE LOBBY") then replayStop(m,"Raid lobby missing; start manually")
+            else status(m,"Waiting for raid lobby") end
+            return
+        end
+        if tostring(party.owner)~=tostring(Players.LocalPlayer.UserId) then replayStop(m,"Waiting for party leader"); return end
+        if not a.roster or not a.diff or party.diff~=a.diff or rosterKey(party)~=a.roster then
+            replayStop(m,"Raid party or difficulty changed; start manually"); return
+        end
+        if party.running then status(m,"Waiting for raid lobby"); return end
+        local b=byText(o,"START!")
+        if b and emit(m,b) then a.startPressed=true; a.next=now+1; status(m,"Waiting for raid start") end
+    end,function()
+        local m=hub.modules.raidrepeat
+        m.replayHalted=false
+        if not m.enabled then replay=nil end
+    end)
+    if replayRemote and replayRemote:IsA("RemoteEvent") then connect(replayRemote.OnClientEvent,function(p)
+        if type(p)~="table" then return end
+        if p.t=="lobby" then party=p.party
+        elseif p.t=="start" then
+            original={diff=(party and party.diff),roster=rosterKey(party)}
+            -- When the initial lobby packet is absent, fail closed rather than guess.
+            replay=nil; repeatRaid.replayHalted=false
+        elseif p.t=="end" then
+            if repeatRaid.enabled then
+                local now=os.clock()
+                replay={ended=now,next=now+(p.won and 1.8 or 1.1),won=p.won==true,
+                    diff=p.diff or (original and original.diff) or (party and party.diff),
+                    roster=(original and original.roster) or rosterKey(party),
+                    rewardPet=type(p.reward)=="table" and p.reward.pets~=nil}
+                repeatRaid.next=0; repeatRaid.replayHalted=false
+            end
+            original=nil
+        end
+    end) end
+    hub.raidReplayPending=function() return repeatRaid.enabled and replay~=nil and os.clock()-replay.ended<=90 end
 end
 
 -- v3 advisory tools, explicit user-triggered loadout changes, bounded logs.
@@ -2555,6 +2666,7 @@ do
 end
 
 local function navigation()
+    if hub.raidReplayPending and hub.raidReplayPending() then return end
     if not hub.alive or not Store.state or inForge() or inRace() or raidRoot() or (hub.v3.siegeActive and hub.v3.siegeActive()) then return end
     if not Store.state.tutorialDone then return end
     local m=hub.modules; local now=Store.now()
@@ -2645,11 +2757,25 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.5: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.6: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["Auto Replay"]="Автоповтор рейда",
+        ["Repeat completed raids as party leader"]="Повтор рейда, если ты лидер группы",
+        ["Raid event monitor unavailable"]="Монитор рейда недоступен",
+        ["Raid replay timed out; start manually"]="Повтор не подтверждён; запусти вручную",
+        ["Raid party or difficulty changed; start manually"]="Состав или сложность изменились; запусти вручную",
+        ["Raid lobby missing; start manually"]="Лобби отсутствует; запусти вручную",
+        ["Waiting for party leader"]="Ожидание лидера",
+        ["Waiting for raid result"]="Ожидание результата рейда",
+        ["Start the first raid manually"]="Запусти первый рейд вручную",
+        ["Waiting for raid pet reward"]="Ожидание награды питомцем",
+        ["Closing raid result"]="Закрытие результата рейда",
+        ["Waiting for raid lobby"]="Ожидание лобби рейда",
+        ["Waiting for raid start"]="Ожидание запуска рейда",
+        ["Independent | 3x tap target"]="Независимо; цель ×3 по нажатиям",
         ["Batches reserve all hires before selling. Refunds reduce net cost, not the safety budget. Dry run pauses batch spending."]="Бюджет найма резервируется до продажи. Возврат снижает чистую цену. Тест не тратит ресурсы.",
         ["Does not slow down forge timing, boss taps or raid reactions. Smaller beam and slower GUI refresh."]="Не замедляет ковку, босса и рейды. Меньше расчётов и обновлений GUI.",
         ["Uses current inventory, approximate item formulas. No ore spent during preview."]="Подбор по запасам и приближённым формулам. Без расхода руды.",
@@ -3440,9 +3566,9 @@ do
 end
 
 local function buildHubUI()
-local groups={Events={"gifts","meteors","race","boss","boost","shopboost","lode","blast","ads"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smith","smithnative","gearsell"},Raids={"raiddodge","raidstrike","raidrevive"}}
+local groups={Events={"gifts","meteors","race","boss","boost","shopboost","lode","blast","ads"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smith","smithnative","gearsell"},Raids={"raiddodge","raidstrike","raidrevive","raidrepeat"}}
 local tabs={"Home","Mining","Forge","Events","Alchemy","Raids","Tools","Settings"}
-local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smith","smithnative","gearsell","ads","raiddodge","raidstrike","raidrevive","smartbrew","loadouts"}
+local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smith","smithnative","gearsell","ads","raiddodge","raidstrike","raidrevive","raidrepeat","smartbrew","loadouts"}
 local C={bg=Color3.fromRGB(19,22,28),card=Color3.fromRGB(32,37,46),text=Color3.fromRGB(240,243,248),muted=Color3.fromRGB(147,159,175),accent=Color3.fromRGB(255,154,66),on=Color3.fromRGB(34,150,108),off=Color3.fromRGB(60,68,82)}
 local function new(class,parent,props)
     local o=Instance.new(class)
@@ -3463,11 +3589,11 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.5  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.6  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
-local summary=label(body,"0 / 24 active",14,0,180,25,12,C.muted,true)
+local summary=label(body,"0 / 25 active",14,0,180,25,12,C.muted,true)
 local allOff=btn(body,"ALL OFF",238,0,78,25,C.off)
 local pages,tabButtons,rows={},{},{}
 local selected="Home"
@@ -4109,7 +4235,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.5  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.6  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -4166,7 +4292,7 @@ local function run(m,dt)
     if not hub.alive or (not m.enabled and not m.cleanup and not (m.id=="forge" and hub.smithControlsForge())) or m.busy then return end
     if hub.v3.blockedQueue(m.id) then status(m,"Interrupted order: review queues in Settings"); return end
     if hub.v3.siegeActive and hub.v3.siegeActive() and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then status(m,"Paused for Frost Siege"); return end
-    if raidRoot() and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
+    if (raidRoot() or (hub.raidReplayPending and hub.raidReplayPending())) and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         status(m,"Paused for raid"); return
     end
     if m.id~="forge" and m.id~="smith" and m.id~="smithnative" and m.id~="race" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending and (inForge() or inRace() or hub.nativeCraftBusy()) then
@@ -4290,7 +4416,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.5] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.6] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
