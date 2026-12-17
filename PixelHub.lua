@@ -1,4 +1,4 @@
--- PIXEL HUB v3.3 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.4 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -467,7 +467,7 @@ do
         if q then for id,n in pairs(q.ores) do if n>0 and s.autoSell and s.autoSell.ores and s.autoSell.ores[id] then return id end end end
     end
     -- Stable per-account filename; v3.0 files are accepted without migration.
-    -- Snapshot settings even during crafting; never auto-replay uncertain jobs.
+    -- Always persist both queues; journal in-flight jobs before spending.
     local function valid(data)
         return type(data)=="table" and data.version==1 and data.account==V.path
     end
@@ -487,8 +487,11 @@ do
     function V.read()
         local data=env.PixelHubV3Settings
         if not valid(data) then data=nil end
+        local queueBackup=valid(data) and type(data.queues)=="table" and data or nil
         local function consider(d)
-            if valid(d) and (not data or (tonumber(d.revision) or 0)>=(tonumber(data.revision) or 0)) then data=d end
+            if not valid(d) then return end
+            if type(d.queues)=="table" and (not queueBackup or (tonumber(d.revision) or 0)>=(tonumber(queueBackup.revision) or 0)) then queueBackup=d end
+            if not data or (tonumber(d.revision) or 0)>=(tonumber(data.revision) or 0) then data=d end
         end
         consider(diskRead(V.path..".bak")); consider(diskRead(V.path))
         if not valid(data) then V.saveMessage="No saved settings yet"; return end
@@ -509,7 +512,14 @@ do
             if type(k)=="string" and type(p)=="table" and type(p.gear)=="table" and type(p.pets)=="table" then V.profiles[k]=p end
         end end
         if type(data.switchProfiles)=="table" then V.switchProfiles=data.switchProfiles end
-        if type(data.queues)=="table" then V.savedQueues=data.queues; V.recoveryPending=#(type(data.queues.brew)=="table" and data.queues.brew or {})+#(type(data.queues.forge)=="table" and data.queues.forge or {})>0 end
+        V.queueHold={}
+        V.savedQueues=type(data.queues)=="table" and data.queues or (data.queuesUncertain and queueBackup and queueBackup.queues or nil)
+        for _,id in ipairs({"forge","brew"}) do
+            if (type(data.queueHold)=="table" and data.queueHold[id]==true) or (type(data.queueInFlight)=="table" and data.queueInFlight[id]==true) or data.queuesUncertain==true then
+                V.queueHold[id]=true
+            end
+        end
+        if data.queuesUncertain and not V.savedQueues then V.queueLegacyLost=true end
         if type(data.potions)=="table" then V.savedPotions=data.potions end
         if type(data.switches)=="table" then V.savedSwitches=data.switches end
         V.mineRecovery={}
@@ -525,15 +535,11 @@ do
         local data={version=1,account=V.path,horizon=V.horizon,depth=V.depth,transport=V.transport,storage=V.storage,unlock=V.unlock,eco=V.eco,dry=V.dry,resume=V.resume,
             reserves=V.reserves,targets=V.targets,profiles=V.profiles,switchProfiles=V.switchProfiles,eventPolicy=V.eventPolicy,potions=hub.potions,
             petGoal=V.petGoal,gearGoal=V.gearGoal,switches=switches,selectedRecipe=hub.selectedRecipe,batch=hub.batch,mineRecovery=V.mineRecovery or {}}
-        local forgeBusy=hub.smithPending and (hub.smithPending() or hub.nativeCraftBusy() or hub.modules.smith.busy or hub.modules.smithnative.busy)
-        local brewBusy=hub.modules.brew and hub.modules.brew.busy
-        if not forgeBusy and not brewBusy then
-            if V.recoveryPending and #hub.queue==0 and #hub.smithOrders.queue==0 then data.queues=V.savedQueues
-            else data.queues={brew=hub.queue,forge=hub.smithOrders and hub.smithOrders.queue or {}}; V.recoveryPending=false end
-        else
-            -- Settings must not be blocked by in-flight purchases. Omit uncertain queue snapshot.
-            data.queuesUncertain=true
-        end
+        local Q=hub.smithOrders
+        local a=Q and (Q.pending or Q.nativePending)
+        data.queues={brew=hub.queue or {},forge=Q and Q.queue or {}}
+        data.queueHold=V.queueHold or {}
+        data.queueInFlight={brew=V.brewInFlight==true,forge=a~=nil and not a.recorded and Q.queue[1]==a.order or false}
         local sig=stable(data); local now=os.clock()
         if not force and sig==V.lastSignature and (V.lastDiskOK or now-(V.lastWriteAt or 0)<15 or type(writefile)~="function") then return V.lastDiskOK end
         data.revision=(V.revision or 0)+1
@@ -562,6 +568,22 @@ do
         return V.lastDiskOK
     end
     V.read()
+    V.queueHold=V.queueHold or {}
+    function V.queueChanged()
+        if not V.readyToSave then return end
+        V.nextSaveCheck=0
+        local ok,err=pcall(V.save,false)
+        if not ok then V.log("Queue save",err) end
+    end
+    function V.queueNotice()
+        local h=V.queueHold
+        local msg="Queues: "..#hub.smithOrders.queue.." forge / "..#hub.queue.." brew"
+        if h.forge or h.brew then
+            msg=msg.." | Review "..(h.forge and "forge " or "")..(h.brew and "brew" or "").." before enabling."
+        end
+        if V.queueLegacyLost then msg=msg.." Old snapshot missing." end
+        return msg
+    end
     V.forgeStats={starts=0,visible=0,mythic=0,ore=0}
     function V.forgeResult(a,q)
         if a.statCounted then return end; a.statCounted=true
@@ -597,7 +619,12 @@ local function act(m,name,...)
         if os.clock()-actionTime>=8 then status(m,"Waiting for fresh server state") end
         return nil
     end
+    if name=="brew" and hub.v3.saving then return nil end
     actionBusy=true; actionSnapshot=Store.state; actionTime=os.clock()
+    if name=="brew" then
+        hub.v3.brewInFlight=true
+        hub.v3.queueChanged()
+    end
     local ok,res=pcall(Store.act,name,...)
     actionBusy=false; actionTime=os.clock()
     if not ok then hub.v3.log(m.id,tostring(res)); status(m,"Request failed: "..tostring(res)); return false end
@@ -1430,9 +1457,16 @@ register("brew","Auto Brew","Brew the first queued batch",1.5,function(m)
         if have<need[2]*q.n then status(m,"Need "..need[1].." "..have.."/"..need[2]*q.n); return end
     end
     status(m,"Brewing "..recipeName(q.id).." x"..q.n)
-    if act(m,"brew",q.id,q.n) then
+    local ok,res=act(m,"brew",q.id,q.n)
+    if ok==nil then return end
+    if ok then
         for i,v in ipairs(hub.queue) do if v==q then table.remove(hub.queue,i); break end end
+    elseif not (res and res.ok==false and res.msg and res.msg~="Connection problem") then
+        hub.v3.queueHold.brew=true
+        m.enabled=false; status(m,"Brew reply uncertain; review queue in Settings")
     end
+    hub.v3.brewInFlight=false
+    hub.v3.queueChanged()
 end)
 register("collectbrew","Auto Collect","Collect only finished brew",1.5,function(m)
     local s=Store.state; local brew=s and s.alchemy and s.alchemy.brew
@@ -1713,7 +1747,7 @@ do
     end
     local function nativeRelease()
         nativePending=nil; Q.nativePending=nil; nPrepared=nil; nVerify=nil; nSetup=nil
-        hub.raceAfterSmith=true
+        hub.raceAfterSmith=true; hub.v3.queueChanged()
     end
     hub.nativeCraftBusy=function()
         return nativePending~=nil and (nativeMode and nativeMode.enabled or Minigame.active or inForge()
@@ -1811,10 +1845,11 @@ do
                     table.insert(Q.done,{name=c.def.name,quality=c.it.q,accuracy=a.accuracy,uid=c.uid})
                     if Q.queue[1]==q then table.remove(Q.queue,1) end
                     a.recorded=true
+                    hub.v3.queueChanged()
                 end
             end
             if pop then closeResult(m,pop); status(m,"Closing forge result"); return end
-            attempt=nil; Q.pending=nil; prepared=nil; verify=nil; hub.raceAfterSmith=true
+            attempt=nil; Q.pending=nil; prepared=nil; verify=nil; hub.raceAfterSmith=true; hub.v3.queueChanged()
             status(m,match and "Order complete / locked" or "Retrying order")
             return
         end
@@ -1863,7 +1898,7 @@ do
         local nativeAuto=buttonBy(p,function(o) return o:IsA("TextButton") and o.Text:match("^AUTO:%s*")~=nil end)
         if nativeAuto then status(m,"Set native Forge AUTO to OFF first"); return end
         local b=byText(p,"FORGE!"); if not b then status(m,"Forge button unavailable"); return end
-        if actionBusy then status(m,"Waiting for active request"); return end
+        if actionBusy or hub.v3.saving then status(m,"Waiting for active request"); return end
         if Store.state~=s or not hub.pageReady("Forge") or modal() then
             status(m,"Rechecking forge state"); return
         end
@@ -1871,8 +1906,9 @@ do
         if not safe then status(m,reason); return end
         local before={}; for uid in pairs(s.items) do before[uid]=true end
         attempt={before=before,order=q,metal=result.metal,started=os.clock()}; Q.pending=attempt
+        hub.v3.queueChanged()
         hub.v3.forgeStats.starts=hub.v3.forgeStats.starts+1
-        if not emit(m,b) then attempt=nil; Q.pending=nil; halt(m,"Craft start failed") else status(m,"Craft started") end
+        if not emit(m,b) then attempt=nil; Q.pending=nil; halt(m,"Craft start failed"); hub.v3.queueChanged() else status(m,"Craft started") end
     end)
     -- v2.14: drive the native AUTO loop; inspect only its final result, then refill
     -- the same FIFO order if its item type/grade is wrong. Never modify SELL toggles.
@@ -1964,6 +2000,7 @@ do
                 table.insert(Q.done,{name=c.def.name,quality=c.it.q,accuracy=r.lower or 0,grade=r.grade,native=true,uid=c.uid})
                 if Q.queue[1]==q then table.remove(Q.queue,1) end
                 a.recorded=true
+                hub.v3.queueChanged()
             end
         end
         a.resolved=true; a.matched=match; a.resultName=r.def.name
@@ -2071,15 +2108,16 @@ do
             end
         end
         if sum~=result.n or not textExists(p,("CRUCIBLE  %d ORES"):format(sum)) then status(m,"Verifying crucible total"); return end
-        if actionBusy or Store.state~=s or not hub.pageReady("Forge") or modal() then status(m,"Rechecking forge state"); return end
+        if actionBusy or hub.v3.saving or Store.state~=s or not hub.pageReady("Forge") or modal() then status(m,"Rechecking forge state"); return end
         local safe,reason=nativeCheck(q,Store.state)
         if not safe then status(m,reason); return end
         local b=byText(p,"FORGE!"); if not b then status(m,"Forge button unavailable"); return end
         local before={}; for uid in pairs(s.items) do before[uid]=true end
         nativePending={before=before,order=q,metal=result.metal,started=os.clock(),lastActivity=os.clock()}
         Q.nativePending=nativePending
+        hub.v3.queueChanged()
         hub.v3.forgeStats.starts=hub.v3.forgeStats.starts+1
-        if not emit(m,b) then nativeRelease(); nativeHalt(m,"Native craft start failed")
+        if not emit(m,b) then nativeRelease(); nativeHalt(m,"Native craft start failed"); hub.v3.queueChanged()
         else status(m,"Native AUTO started / "..q.quality) end
     end,function()
         nPrepared=nil; nVerify=nil; nSetup=nil
@@ -2113,7 +2151,7 @@ do
         local allowed={atk=true,hp=true,def=true,speed=true,crit=true,critDmg=true,atkPct=true,hpPct=true,defPct=true,ability=true}
         if minStat and (not allowed[minStat] or type(minValue)~="number" or minValue<0 or minValue~=minValue or minValue==math.huge) then return false,"Invalid stat filter" end
         if #Q.queue>=100 then return false,"Queue limit: 100 orders" end
-        table.insert(Q.queue,{kind=kind,quality=qual,accuracy=acc,ores=recipe,minStat=minStat,minValue=minValue}); return true,"Added "..Items.Types[kind].name
+        table.insert(Q.queue,{kind=kind,quality=qual,accuracy=acc,ores=recipe,minStat=minStat,minValue=minValue}); hub.v3.queueChanged(); return true,"Added "..Items.Types[kind].name
     end
     hub.smithAbandon=function()
         if hub.modules.smith.enabled or nativeMode.enabled or Minigame.active or inForge() then return false end
@@ -2129,11 +2167,12 @@ do
             attempt=nil; Q.pending=nil; prepared=nil; verify=nil
             status(hub.modules.smith,"Abandoned tracking; new gear protected")
         end
+        hub.v3.queueChanged()
         return true
     end
     hub.smithRemove=function(i)
         if (attempt or nativePending or nSetup) and i==1 then return false end
-        table.remove(Q.queue,i); prepared=nil; verify=nil; nPrepared=nil; nVerify=nil; return true
+        table.remove(Q.queue,i); prepared=nil; verify=nil; nPrepared=nil; nVerify=nil; hub.v3.queueChanged(); return true
     end
 end
 
@@ -2423,7 +2462,7 @@ do
                 for i=#Alchemy.Batches,1,-1 do
                     local n=Alchemy.Batches[i]; local ok=n<=missing
                     for _,need in ipairs(r.needs) do if V.available(s,need[1],true)<need[2]*n then ok=false end end
-                    if ok then hub.queue[#hub.queue+1]={id=r.id,n=n}; status(m,"Queued "..r.id.." x"..n); return end
+                    if ok then hub.queue[#hub.queue+1]={id=r.id,n=n}; V.queueChanged(); status(m,"Queued "..r.id.." x"..n); return end
                 end
             end
         end
@@ -2581,6 +2620,30 @@ local function navigation()
 end
 
 -- GUI: eight compact tabs, foldouts and session dashboard.
+-- Restore once, before GUI creation and before any module is enabled.
+do
+    local V=hub.v3
+    local q=V.savedQueues
+    if type(q)=="table" then
+        for _,a in ipairs(type(q.brew)=="table" and q.brew or {}) do
+            if type(a)=="table" and Alchemy.ById[a.id] and table.find(Alchemy.Batches,a.n) and #hub.queue<30 then
+                hub.queue[#hub.queue+1]={id=a.id,n=a.n}
+            end
+        end
+        -- A same-session restart reuses the live forge queue. Never append duplicates.
+        if #hub.smithOrders.queue==0 and not hub.smithPending() then
+            for _,a in ipairs(type(q.forge)=="table" and q.forge or {}) do
+                if type(a)=="table" and type(a.ores)=="table" then
+                    hub.smithAdd(a.kind,a.quality,a.accuracy,a.ores,a.minStat,a.minValue)
+                end
+            end
+        end
+    end
+    function V.blockedQueue(id)
+        return (V.queueHold.forge and (id=="smith" or id=="smithnative" or id=="gearsell"))
+            or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
+    end
+end
 local function buildHubUI()
 local groups={Events={"gifts","meteors","race","boss","boost","shopboost","lode","blast","ads"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smith","smithnative","gearsell"},Raids={"raiddodge","raidstrike","raidrevive"}}
 local tabs={"Home","Mining","Forge","Events","Alchemy","Raids","Tools","Settings"}
@@ -2605,7 +2668,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.3  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.4  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -2627,6 +2690,7 @@ for i,name in ipairs(tabs) do
 end
 local function toggle(m,value)
     if m.enabled==value then return end
+    if value and hub.v3.blockedQueue(m.id) then status(m,"Interrupted order: review queues in Settings"); return end
     if value and (m.id=="smith" or m.id=="smithnative") and hub.smithModeBlocked(m.id) then
         status(m,"Stop other smith / recover pending order first"); return
     end
@@ -2737,7 +2801,12 @@ local function redrawQueue()
             local del=btn(row,"X",248,2,34,26,C.off)
             -- destroyed queue rows own this connection, no global connection leak
             del.Activated:Connect(function()
-                for j,v in ipairs(hub.queue) do if v==q then table.remove(hub.queue,j); break end end
+                for j,v in ipairs(hub.queue) do
+                    if v==q then
+                        if j==1 and hub.v3.brewInFlight then return end
+                        table.remove(hub.queue,j); hub.v3.queueChanged(); break
+                    end
+                end
             end)
         end
     end
@@ -2745,9 +2814,13 @@ local function redrawQueue()
 end
 connect(add.Activated,function()
     if #hub.queue>=30 then return end
-    table.insert(hub.queue,{id=Alchemy.Recipes[hub.selectedRecipe].id,n=hub.batch})
+    table.insert(hub.queue,{id=Alchemy.Recipes[hub.selectedRecipe].id,n=hub.batch}); hub.v3.queueChanged()
 end)
-connect(clearQueue.Activated,function() table.clear(hub.queue) end)
+connect(clearQueue.Activated,function()
+    if hub.v3.brewInFlight then for i=#hub.queue,2,-1 do table.remove(hub.queue,i) end
+    else table.clear(hub.queue) end
+    hub.v3.queueChanged()
+end)
 queueSignature="!"; redrawQueue()
 local brewInfo=panel(ap,74,8)
 local brewTitle=label(brewInfo,"Cauldron: empty",11,7,280,24,14,C.text,true)
@@ -3109,27 +3182,22 @@ do
     cycle(pref,{"Boss first","Gifts first"},V.eventPolicy,10,29,285,30,function(v) V.eventPolicy=v end)
     option(pref,"eco","Performance mode",65)
     textBlock(pref,"Does not slow down forge timing, boss taps or raid reactions. Smaller beam and slower GUI refresh.",11,101,280,37,11,C.muted)
-    local persistence=panel(st,172,2)
+    local persistence=panel(st,193,2)
     label(persistence,"Settings & session queues",11,5,280,22,12,C.accent,true)
     local save=btn(persistence,"SAVE",10,31,140,31,C.on)
-    local restore=btn(persistence,"RESTORE QUEUES",155,31,140,31,C.off)
+    local restore=btn(persistence,"ACK REVIEW",155,31,140,31,C.off)
     option(persistence,"resume","Resume saved switches",68)
-    local saved=textBlock(persistence,V.saveMessage,11,105,280,59,11,C.muted)
-    V.updateSaveLabel=function() saved.Text=V.saveMessage end
-    connect(save.Activated,function() V.save(true); saved.Text=V.saveMessage end)
+    local saved=textBlock(persistence,V.saveMessage,11,105,280,80,11,C.muted)
+    V.updateSaveLabel=function() saved.Text=V.saveMessage.."\n"..V.queueNotice() end
+    connect(save.Activated,function() V.save(true); V.updateSaveLabel() end)
     connect(restore.Activated,function()
-        if hub.modules.smith.enabled or hub.modules.smithnative.enabled or hub.modules.brew.enabled or hub.smithPending() or #hub.queue>0 or #hub.smithOrders.queue>0 then saved.Text="Stop modules and clear existing queues before restore"; return end
-        local q=V.savedQueues; if type(q)~="table" then saved.Text="No saved queues"; return end
-        local n=0
-        for _,a in ipairs(type(q.brew)=="table" and q.brew or {}) do
-            if type(a)=="table" and Alchemy.ById[a.id] and table.find(Alchemy.Batches,a.n) and #hub.queue<30 then hub.queue[#hub.queue+1]={id=a.id,n=a.n}; n=n+1 end
+        if hub.smithPending() or hub.nativeCraftBusy() or V.brewInFlight or hub.modules.brew.busy then
+            saved.Text="Finish or abandon active tracking before review"; return
         end
-        for _,a in ipairs(type(q.forge)=="table" and q.forge or {}) do
-            if type(a)=="table" and type(a.ores)=="table" then local ok=hub.smithAdd(a.kind,a.quality,a.accuracy,a.ores,a.minStat,a.minValue); if ok then n=n+1 end end
-        end
-        V.recoveryPending=false
-        V.saveMessage="Restored "..n.." queued orders; switches unchanged. Verify before enabling."
-        saved.Text=V.saveMessage
+        if not V.queueHold.forge and not V.queueHold.brew then V.updateSaveLabel(); return end
+        -- Explicit review only: player may remove an already fulfilled head in its queue.
+        V.queueHold={}; V.queueLegacyLost=false; V.queueChanged()
+        saved.Text="Review accepted. Enable desired switches manually."
     end)
     local switches=panel(st,135,3); local switchProfile="Farm"
     label(switches,"Save a set of active switches",11,4,280,22,12,C.accent,true)
@@ -3207,16 +3275,17 @@ do
     if V.resume and type(V.savedSwitches)=="table" then
         local count=0
         for _,id in ipairs(order) do
-            -- Queued one-shot actions require fresh user review. Recurring jobs may resume.
+            -- Queues are already restored. Only interrupted jobs require review.
             if V.mineRecovery and V.mineRecovery[id] then status(hub.modules[id],"Interrupted roster change; review before enabling")
             elseif id~="loadouts" and V.savedSwitches[id]==true then
                 toggle(hub.modules[id],true)
                 if hub.modules[id].enabled then count=count+1 end
             end
         end
-        V.saveMessage="Restored "..count.." switches; queues need manual review"
+        V.saveMessage="Restored "..count.." switches and saved queues"
     end
     V.readyToSave=true
+    V.queueChanged()
     if V.updateSaveLabel then V.updateSaveLabel() end
 end
 connect(allOff.Activated,function() for _,m in pairs(hub.modules) do toggle(m,false) end end)
@@ -3235,7 +3304,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.3  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.4  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -3290,6 +3359,7 @@ end
 connect(close.Activated,hub.Stop)
 local function run(m,dt)
     if not hub.alive or (not m.enabled and not m.cleanup and not (m.id=="forge" and hub.smithControlsForge())) or m.busy then return end
+    if hub.v3.blockedQueue(m.id) then status(m,"Interrupted order: review queues in Settings"); return end
     if hub.v3.siegeActive and hub.v3.siegeActive() and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then status(m,"Paused for Frost Siege"); return end
     if raidRoot() and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         status(m,"Paused for raid"); return
@@ -3415,7 +3485,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.3] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.4] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
