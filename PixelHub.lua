@@ -1,4 +1,4 @@
--- PIXEL HUB v3.4 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.5 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -434,7 +434,7 @@ local EventConfig=require(cfg.Events)
 do
     local V={horizon=900,depth=3,transport=false,storage=false,unlock=false,dry=false,eco=false,
         reserves={},targets={},profiles={},switchProfiles={},eventPolicy="Gifts first",logs={},history={},session={started=os.clock(),goldIn=0,goldOut=0},
-        petGoal="mining",gearGoal="DPS",saveMessage="Not saved",settingsVersion=1,resume=true}
+        petGoal="mining",gearGoal="DPS",saveMessage="Not saved",settingsVersion=1,resume=true,language="en"}
     hub.v3=V
     local Http=game:GetService("HttpService")
     V.path="PixelHub_v3_"..tostring(game.PlaceId).."_"..tostring(Players.LocalPlayer.UserId)..".json"
@@ -500,6 +500,7 @@ do
         V.depth=V.num(data.depth,3,5,3)
         for _,k in ipairs({"transport","storage","unlock","eco","dry"}) do V[k]=data[k]==true end
         V.resume=data.resume~=false
+        V.language=data.language=="ru" and "ru" or "en"
         if data.eventPolicy=="Gifts first" or data.eventPolicy=="Boss first" then V.eventPolicy=data.eventPolicy end
         if type(data.petGoal)=="string" and table.find({"mining","damage","gold","drop","hp","raid"},data.petGoal) then V.petGoal=data.petGoal end
         if type(data.gearGoal)=="string" and table.find({"DPS","Tank","Raid","Speed"},data.gearGoal) then V.gearGoal=data.gearGoal end
@@ -532,7 +533,7 @@ do
     function V.save(force)
         if V.saving then return false end
         local switches={}; for id,m in pairs(hub.modules) do if id~="loadouts" then switches[id]=m.enabled==true end end
-        local data={version=1,account=V.path,horizon=V.horizon,depth=V.depth,transport=V.transport,storage=V.storage,unlock=V.unlock,eco=V.eco,dry=V.dry,resume=V.resume,
+        local data={version=1,account=V.path,horizon=V.horizon,depth=V.depth,transport=V.transport,storage=V.storage,unlock=V.unlock,eco=V.eco,dry=V.dry,resume=V.resume,language=V.language,
             reserves=V.reserves,targets=V.targets,profiles=V.profiles,switchProfiles=V.switchProfiles,eventPolicy=V.eventPolicy,potions=hub.potions,
             petGoal=V.petGoal,gearGoal=V.gearGoal,switches=switches,selectedRecipe=hub.selectedRecipe,batch=hub.batch,mineRecovery=V.mineRecovery or {}}
         local Q=hub.smithOrders
@@ -2644,6 +2645,800 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
+-- v3.5: display-only localization; game UI strings and internal IDs are never translated.
+do
+    local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
+    hub.locale=L
+    local words={
+        ["Batches reserve all hires before selling. Refunds reduce net cost, not the safety budget. Dry run pauses batch spending."]="Бюджет найма резервируется до продажи. Возврат снижает чистую цену. Тест не тратит ресурсы.",
+        ["Does not slow down forge timing, boss taps or raid reactions. Smaller beam and slower GUI refresh."]="Не замедляет ковку, босса и рейды. Меньше расчётов и обновлений GUI.",
+        ["Uses current inventory, approximate item formulas. No ore spent during preview."]="Подбор по запасам и приближённым формулам. Без расхода руды.",
+        ["Hub spending respects reserve. For reserved ores, select classic smith."]="Расходы учитывают резерв. Для защищённой руды выбери обычного кузнеца.",
+        ["Native AUTO: accuracy above highest grade is unverifiable"]="Игровая AUTO не подтверждает точность выше высшего ранга",
+        ["Native AUTO supports Rare / Epic / Legendary / Mythic"]="Игровая AUTO: редкое / эпик / легенда / мифик",
+        ["Native stagger combo; ordinary attacks are automatic"]="Комбо; обычные атаки автоматические",
+        ["Review accepted. Enable desired switches manually."]="Проверка принята. Включи нужные функции вручную.",
+        ["Native result missing; review inventory / recovery"]="Нет результата; проверь инвентарь / восстановление",
+        ["Interrupted roster change; review before enabling"]="Замена прервана; проверь состав",
+        ["Finish or abandon active tracking before review"]="Закончи или сбрось активный заказ",
+        ["Uses heroStats, crit cap and equipped bonuses."]="Учитывает статы героя, лимит крита и бонусы.",
+        ["Brew reply uncertain; review queue in Settings"]="Варка не подтверждена; проверь очередь",
+        ["Frost Siege config disabled; waiting for event"]="Морозная осада неактивна; ожидание",
+        ["Stop other smith / recover pending order first"]="Останови другого кузнеца / восстанови заказ",
+        ["Batch roster planning; final-tier levels only"]="Групповая замена; уровни только топ-шахтёров",
+        ["Choose a goal, then preview your owned pets."]="Выбери цель и рассчитай набор питомцев.",
+        ["Finish active work / restore auto-sell first"]="Закончи задачи и восстанови автопродажу",
+        ["Interrupted order: review queues in Settings"]="Прерванный заказ: проверь очереди в настройках",
+        ["Selected timed potions / boost or Gold Rush"]="Выбранные зелья во время буста или лихорадки",
+        ["Miner changed / final tier only; replanning"]="Шахтёр изменился; перерасчёт",
+        ["Native gear not confirmed; review inventory"]="Предмет не подтверждён; проверь инвентарь",
+        ["Native auto-sell only while boost + potion"]="Продажа только при бусте и зелье",
+        ["Uncertain restore; check auto-sell in game"]="Восстановление не подтверждено",
+        ["Target was auto-sold; review SELL settings"]="Цель продана; проверь SELL",
+        ["Stop forge / brew before changing reserve"]="Останови ковку и варку перед изменением резерва",
+        ["Uncertain auto-sell result; check in game"]="Автопродажа не подтверждена; проверь",
+        ["Stock targets met / waiting for materials"]="Запас достигнут или нет материалов",
+        ["Unknown quality/accuracy; review manually"]="Неизвестное качество / точность; проверь",
+        ["Recovery: turn both Blacksmith modes off"]="Восстановление: выключи кузнецов",
+        ["Profile contains conflicting smith modes"]="В профиле конфликт режимов кузнеца",
+        ["All modules idle. Select a tab to begin."]="Все модули выключены. Выбери вкладку.",
+        ["Selected potions handled / none selected"]="Зелья использованы или не выбраны",
+        ["Waiting for native repeat / final result"]="Ожидание повтора / результата",
+        ["Revive taps sent | awaiting confirmation"]="Нажатия оживления отправлены; ожидание",
+        ["Ore count did not update; check crucible"]="Руда не обновилась; проверь тигель",
+        ["Ambiguous new gear; protected for review"]="Неоднозначные вещи защищены для проверки",
+        ["Native AUTO setup timeout; review dialog"]="Тайм-аут AUTO; проверь окно",
+        ["Native skipped results are not counted."]="Пропущенные игрой результаты не учитываются.",
+        ["Initial hire rejected; review new shaft"]="Найм отклонён; проверь новую шахту",
+        ["Unexpected AUTO dialog; review manually"]="Неожиданное окно AUTO; проверь",
+        ["Native AUTO + SELL; refill FIFO orders"]="Игровые AUTO и SELL; повтор рецепта",
+        ["Only unlocked, unequipped crafted gear"]="Только свободные незаблокированные вещи",
+        ["Team combo excluded from personal DPS."]="Командное комбо не входит в личный DPS.",
+        ["Memory only: executor has no writefile"]="Только память: нет writefile",
+        ["No recurring cash / no affordable gain"]="Нет регулярного дохода или доступного прироста",
+        ["Board animation stuck; reopen Dig Site"]="Анимация зависла; открой раскопки",
+        ["Abandoned tracking; new gear protected"]="Отслеживание сброшено; вещи защищены",
+        ["Unknown native result; review manually"]="Неизвестный результат; проверь",
+        ["Unlock not confirmed; review manually"]="Открытие не подтверждено; проверь",
+        ["Purchase already attempted this cycle"]="Покупка уже выполнена в этом цикле",
+        ["Native AUTO stopped; enable to resume"]="Игровая AUTO остановлена; включи для продолжения",
+        ["Conflicting gear slot; equip manually"]="Конфликт слота; надень вручную",
+        ["Ore count unconfirmed; check crucible"]="Руда не подтверждена; проверь тигель",
+        ["No affordable one-material substitute"]="Нет доступной замены одного материала",
+        ["Waiting for unobstructed normal Mine"]="Ожидание обычной шахты",
+        ["Replacement uncertain; check workers"]="Замена не подтверждена; проверь шахтёров",
+        ["Waiting for Blast Master tab / board"]="Ожидание вкладки / доски",
+        ["Disable native Forge AUTO SELL first"]="Выключи игровую AUTO SELL",
+        ["Protected ore: use classic smith for"]="Руда защищена; выбери обычного кузнеца для",
+        ["Waiting for native gear in inventory"]="Ожидание предмета в инвентаре",
+        ["Unknown forge grade; review manually"]="Неизвестный ранг; проверь вручную",
+        ["80 canes / once per native cooldown"]="80 леденцов; раз за откат",
+        ["Quantity (1–20) / stat in raw units"]="Кол-во (1–20) / значение стата",
+        ["Reserve full replacement cost first"]="Сначала накопим полный бюджет замены",
+        ["Unconfirmed craft; review inventory"]="Ковка не подтверждена; проверь инвентарь",
+        ["Waiting for unobstructed Forge page"]="Ожидание свободной кузницы",
+        ["Boss ended | waiting for next spawn"]="Босс завершён; ожидание появления",
+        ["Ambiguous new gear; review manually"]="Неоднозначный предмет; проверь вручную",
+        ["Waiting for unobstructed Mine page"]="Ожидание свободного окна шахты",
+        ["Set native Forge AUTO to OFF first"]="Выключи игровую AUTO FORGE",
+        ["Queue only missing potion batches"]="Добавляет только недостающие зелья",
+        ["Stop smith and finish craft first"]="Останови кузнеца и закончи ковку",
+        ["recipes; retries require more ore"]="рецептов; повторы требуют руды",
+        ["Join a raid to track the session."]="Войди в рейд для сбора статистики.",
+        ["Batch reserved; confirming roster"]="Бюджет зарезервирован; проверка состава",
+        ["Unlock budget changed; replanning"]="Бюджет открытия изменился; перерасчёт",
+        ["Recovering stuck board; reopening"]="Доска зависла; переоткрытие",
+        ["Order changed; review AUTO dialog"]="Заказ изменился; проверь AUTO",
+        ["Passive normally; event priority"]="Фоновый сбор; приоритет события",
+        ["All 63 cells | gold + Mega Blast"]="Все 63 клетки; золото и мегавзрыв",
+        ["FIFO orders; lock completed gear"]="Очередь заказов; блокировка готовых вещей",
+        ["ABANDON TRACKING / KEEP NEW GEAR"]="СБРОСИТЬ / СОХРАНИТЬ ВЕЩИ",
+        ["DPS / Tank / Raid recipe builder"]="Рецепты DPS / танк / рейд",
+        ["Auto-saved locally (per account)"]="Автосохранение на устройстве",
+        ["Batch budget changed; replanning"]="Бюджет изменился; перерасчёт",
+        ["No beneficial target / measuring"]="Нет выгодной цели / замер",
+        ["Retry: target stat below minimum"]="Повтор: стат ниже минимума",
+        ["Waiting for manual / stock queue"]="Ожидание ручной очереди / запасов",
+        ["Lock unconfirmed; gear protected"]="Блокировка не подтверждена; вещь защищена",
+        ["Collect visible meteors in Mine"]="Сбор метеоритов в открытой шахте",
+        ["Revive allies at native tap gap"]="Оживление союзников с игровым интервалом",
+        ["Planning horizon / search depth"]="Горизонт / глубина поиска",
+        ["Optimize actual owned equipment"]="Подбор имеющейся экипировки",
+        ["Codex progress / next milestone"]="Кодекс / следующий бонус",
+        ["Lookahead: baseline / measuring"]="Планирование: замер базового дохода",
+        ["Waiting for roster confirmation"]="Ожидание подтверждения состава",
+        ["Winter event ended during batch"]="Зимнее событие завершилось при замене",
+        ["Saving for new shaft first hire"]="Копим на первый найм в новой шахте",
+        ["Hire rejected; check empty slot"]="Найм отклонён; проверь слот",
+        ["Waiting for server confirmation"]="Ожидание ответа сервера",
+        ["No unprotected low-quality gear"]="Нет свободных вещей низкого качества",
+        ["1. Custom order / stat filters"]="1. Заказ и фильтры статов",
+        ["QUEUE COMPLETE SWIFT DPS BUILD"]="В ОЧЕРЕДЬ ВЕСЬ СЕТ DPS",
+        ["Tracking reset; gear protected"]="Отслеживание сброшено; вещи защищены",
+        ["recipes (first-attempt budget)"]="рецептов (бюджет первых попыток)",
+        ["Maintain stock / desired total"]="Поддерживать запас зелий",
+        ["Stock targets / estimated cost"]="Запасы и оценка стоимости",
+        ["Preview / save a loadout first"]="Сначала рассчитай или сохрани комплект",
+        ["Named loadouts / explicit save"]="Именованные комплекты",
+        ["Waiting for fresh server state"]="Ожидание свежих данных сервера",
+        ["Dry run / pending batch paused"]="Тест: замена приостановлена",
+        ["Waiting for first native boost"]="Ожидание первого буста",
+        ["Waiting for native forge state"]="Ожидание данных кузницы",
+        ["Waiting for recipe / inventory"]="Ожидание рецепта / инвентаря",
+        ["Native order complete / locked"]="Заказ выполнен и заблокирован",
+        ["Native AUTO button unavailable"]="Кнопка AUTO недоступна",
+        ["Sale rejected; check inventory"]="Продажа отклонена; проверь инвентарь",
+        ["Enter an Abyssal Raid manually"]="Войди в рейд вручную",
+        ["Waiting for green dodge window"]="Ожидание зелёного окна",
+        ["Independent | native max rate"]="Независимо, максимальная скорость",
+        ["Optimize equipped pet bonuses"]="Подбор бонусов питомцев",
+        ["Raid analytics / previous run"]="Аналитика рейда / прошлый заход",
+        ["Save a set of active switches"]="Сохранить набор переключателей",
+        ["Profiles require manual apply"]="Профили применяются вручную",
+        ["Compatibility & recent errors"]="Совместимость и ошибки",
+        ["Racing | approaching obstacle"]="Гонка: приближение препятствия",
+        ["Memory only: disk unavailable"]="Только память: диск недоступен",
+        ["Waiting for sale confirmation"]="Ожидание подтверждения продажи",
+        ["Unlock rejected; review mines"]="Открытие отклонено; проверь шахты",
+        ["Waiting for boost / Gold Rush"]="Ожидание буста / золотой лихорадки",
+        ["Dry run: no equipment changes"]="Тест: экипировка не меняется",
+        ["Lock rejected; gear protected"]="Блокировка отклонена; вещь защищена",
+        ["Adaptive jumps | auto repeat"]="Адаптивные прыжки и автоповтор",
+        ["Close offers and update news"]="Закрытие предложений и новостей",
+        ["Type / quality: tap to cycle"]="Нажми для смены типа / качества",
+        ["SWIFT DPS / Mythic + S (95%)"]="СКОРОСТЬ / МИФИК + S (95%)",
+        ["Open next mine + hire budget"]="Открывать шахты с наймом",
+        ["Planning & optional spending"]="Планирование и расходы",
+        ["Analyzing available upgrades"]="Анализ доступных улучшений",
+        ["Another roster change active"]="Другая замена уже активна",
+        ["New mine staffed; replanning"]="Шахтёр нанят; перерасчёт",
+        ["Sale rejected; check workers"]="Продажа отклонена; проверь шахтёров",
+        ["Finished | next race pending"]="Финиш; ожидание гонки",
+        ["Stop Native Blacksmith first"]="Сначала останови встроенного кузнеца",
+        ["Closing native AUTO settings"]="Закрытие настроек AUTO",
+        ["Opening native AUTO settings"]="Открытие настроек AUTO",
+        ["Loadout confirmation timeout"]="Тайм-аут подтверждения комплекта",
+        ["Brew the first queued batch"]="Варка первого заказа в очереди",
+        ["Only when DODGE turns green"]="Только в зелёное окно уклонения",
+        ["Potion use / boost settings"]="Зелья и бусты",
+        ["Forge queue / locked orders"]="Очередь / готовые заказы",
+        ["Dry run (mining / loadouts)"]="Тест без трат (шахты / сеты)",
+        ["Generated recipe candidates"]="Подбор рецептов",
+        ["Equipment state unavailable"]="Данные экипировки недоступны",
+        ["Passive | no page switching"]="Фоновый режим; без смены вкладок",
+        ["Buying to accelerate saving"]="Покупка для ускорения накопления",
+        ["Blast unconfirmed; retrying"]="Взрыв не подтверждён; повтор",
+        ["Waiting for blast animation"]="Ожидание анимации взрыва",
+        ["Selected potion unavailable"]="Выбранное зелье недоступно",
+        ["Waiting for auto-sell state"]="Ожидание данных автопродажи",
+        ["Category button unavailable"]="Кнопка категории недоступна",
+        ["Reading native forge result"]="Чтение результата ковки",
+        ["Locking native forge target"]="Блокировка нужного предмета",
+        ["Join Frost Siege to analyze"]="Войди в морозную осаду для анализа",
+        ["Lock failed; gear protected"]="Ошибка блокировки; вещь защищена",
+        ["Collect only finished brew"]="Сбор готовых зелий",
+        ["QUEUE FULL SWIFT ARMOR SET"]="В ОЧЕРЕДЬ СЕТ БРОНИ",
+        ["review roster, then enable"]="проверь состав и включи",
+        ["Roster changed; replanning"]="Состав изменился; перерасчёт",
+        ["Batch complete; replanning"]="Замена завершена; перерасчёт",
+        ["All dynamite used | closed"]="Динамит израсходован; закрыто",
+        ["Retrying unconfirmed blast"]="Повтор неподтверждённого взрыва",
+        ["Native button has priority"]="Приоритет игровой кнопки",
+        ["Waiting for boost + potion"]="Ожидание буста и зелья",
+        ["Waiting for free interface"]="Ожидание свободного интерфейса",
+        ["Waiting for active request"]="Ожидание текущего запроса",
+        ["Stop Auto Blacksmith first"]="Сначала останови обычного кузнеца",
+        ["Attack at native cooldown"]="Атаки с игровым интервалом",
+        ["Settings & session queues"]="Настройки и очереди",
+        ["Raid/Siege packet monitor"]="Монитор событий рейда / осады",
+        ["switches and saved queues"]="переключателей и очереди",
+        ["Replacement shaft missing"]="Шахта для замены отсутствует",
+        ["Dry run / no mining spend"]="Тест без расходов",
+        ["Alchemy locked (level 10)"]="Алхимия закрыта (10 ур.)",
+        ["Enabling native auto-sell"]="Включение автопродажи",
+        ["Waiting for offers / news"]="Ожидание рекламы / новостей",
+        ["Native craft start failed"]="Не удалось начать игровую AUTO",
+        ["Explicit pet / gear plan"]="Выбранный набор питомцев и вещей",
+        ["Equipment & pet profiles"]="Профили вещей и питомцев",
+        ["Minimum material reserve"]="Мин. резерв материалов",
+        ["Join a raid to track it."]="Войди в рейд для статистики.",
+        ["Settings encoding failed"]="Ошибка кодирования настроек",
+        ["Waiting for player state"]="Ожидание данных игрока",
+        ["Slot changed; replanning"]="Слот изменился; перерасчёт",
+        ["Waiting for Blast Master"]="Ожидание динамита",
+        ["Waiting for other dialog"]="Ожидание закрытия другого окна",
+        ["Waiting for craft result"]="Ожидание результата ковки",
+        ["Verifying crucible total"]="Проверка количества руды",
+        ["Forge button unavailable"]="Кнопка ковки недоступна",
+        ["Waiting for forge / lock"]="Ожидание ковки / блокировки",
+        ["Activate ready 2x boost"]="Активация готового буста ×2",
+        ["MATERIALS / 10–200 ores"]="МАТЕРИАЛЫ / 10–200 РУД",
+        ["QUEUE SWIFT JEWELRY SET"]="В ОЧЕРЕДЬ УКРАШЕНИЯ",
+        ["Loadout already running"]="Комплект уже применяется",
+        ["Waiting for Frost Siege"]="Ожидание морозной осады",
+        ["Capture a profile first"]="Сначала запомни профиль",
+        ["Waiting for ready boost"]="Ожидание буста",
+        ["Waiting for Mother Lode"]="Ожидание мать-геода",
+        ["Waiting for active lode"]="Ожидание активного геода",
+        ["No selected ore revenue"]="Нет дохода от выбранной руды",
+        ["Buying selected upgrade"]="Покупка улучшения",
+        ["Waiting for blast state"]="Ожидание данных взрыва",
+        ["Boost state unavailable"]="Данные буста недоступны",
+        ["Waiting for boost state"]="Ожидание данных буста",
+        ["Winter shop unavailable"]="Зимний магазин недоступен",
+        ["Restoring auto-sell OFF"]="Выключение автопродажи",
+        ["Locking completed order"]="Блокировка готового предмета",
+        ["Order complete / locked"]="Заказ выполнен и заблокирован",
+        ["Waiting for party cards"]="Ожидание карточек команды",
+        ["Selected auto-sell ores"]="Выбранные руды автопродажи",
+        ["Queue limit: 100 orders"]="Лимит: 100 заказов",
+        ["Start forging manually"]="Запусти ковку вручную",
+        ["Native Auto Blacksmith"]="Встроенный автокузнец",
+        ["2. Recipe / calculator"]="2. Рецепт и калькулятор",
+        ["Build calculator error"]="Ошибка расчёта билда",
+        ["verify active switches"]="проверь активные функции",
+        ["Siege data unavailable"]="Данные осады недоступны",
+        ["Paused for Frost Siege"]="Пауза: морозная осада",
+        ["Paused for open window"]="Пауза: открыто окно",
+        ["Waiting for later jump"]="Ожидание прыжка",
+        ["Waiting for race entry"]="Ожидание входа в гонку",
+        ["Open active World Boss"]="Открой активного мирового босса",
+        ["Waiting for Blast page"]="Ожидание страницы динамита",
+        ["Native brew queue full"]="Игровая очередь варки заполнена",
+        ["Activating ready boost"]="Активация буста",
+        ["Active: boost + potion"]="Активно: буст и зелье",
+        ["Unknown target quality"]="Неизвестное качество цели",
+        ["Rechecking forge state"]="Повторная проверка кузницы",
+        ["of map (coverage est.)"]="карты (оценка покрытия)",
+        ["Drink on mining boost"]="Пить при бусте добычи",
+        ["Expand full warehouse"]="Расширять полный склад",
+        ["Calculate a set first"]="Сначала рассчитай комплект",
+        ["Pet state unavailable"]="Данные питомцев недоступны",
+        ["Resume saved switches"]="Восстановить переключатели",
+        ["Saved switch profiles"]="Профили переключателей",
+        ["Jump | delayed timing"]="Прыжок с задержкой",
+        ["Lode button not found"]="Кнопка геода не найдена",
+        ["No saved settings yet"]="Сохранённых настроек нет",
+        ["Old snapshot missing."]="Старое сохранение отсутствует.",
+        ["Winter event inactive"]="Зимнее событие неактивно",
+        ["Waiting for new shaft"]="Ожидание новой шахты",
+        ["Finishing replacement"]="Завершение замены",
+        ["Jewelry needs Silver+"]="Украшения требуют серебро или выше",
+        ["Native AUTO SELL: set"]="Игровая AUTO SELL: выбери",
+        ["Waiting for inventory"]="Ожидание инвентаря",
+        ["Refilling same recipe"]="Повторное заполнение рецепта",
+        ["State did not confirm"]="Состояние не подтверждено",
+        ["Max ATK Swift Dagger"]="Скоростной кинжал (макс. урон)",
+        ["Swift DPS Chestplate"]="Скоростной нагрудник DPS",
+        ["APPLY SWITCH PROFILE"]="ПРИМЕНИТЬ ПРОФИЛЬ",
+        ["insufficient samples"]="недостаточно данных",
+        ["Racing | clear track"]="Гонка: путь свободен",
+        ["Boost already active"]="Буст уже активен",
+        ["Buying one 30m boost"]="Покупка буста на 30 мин",
+        ["Closing forge result"]="Закрытие результата ковки",
+        ["Confirming ore count"]="Подтверждение количества руды",
+        ["Gear no longer owned"]="Предмет отсутствует",
+        ["Manual sale estimate"]="Оценка ручной продажи",
+        ["Shiny Ember Wyrmling"]="Блестящий огненный дракончик",
+        ["Invalid stat filter"]="Неверный фильтр стата",
+        ["Raids won / tracked"]="Рейды выигр. / всего",
+        ["Crafting statistics"]="Статистика ковки",
+        ["QUEUE PREVIEWED SET"]="ДОБАВИТЬ РАССЧИТАННЫЙ СЕТ",
+        ["Equipment optimizer"]="Оптимизатор экипировки",
+        ["use Settings > Save"]="Настройки > Сохранить",
+        ["Frost Siege advisor"]="Советник морозной осады",
+        ["Paused for minigame"]="Пауза: мини-игра",
+        ["Waiting for meteors"]="Ожидание метеоритов",
+        ["Placed at best cell"]="Выбрана лучшая клетка",
+        ["Already ON (manual)"]="Уже включено вручную",
+        ["Forge level too low"]="Низкий уровень кузницы",
+        ["Native AUTO started"]="Игровая AUTO запущена",
+        ["Setting native AUTO"]="Настройка AUTO",
+        ["Pet no longer owned"]="Питомец отсутствует",
+        ["Interface language"]="Язык интерфейса",
+        ["Minimum accuracy %"]="Мин. точность %",
+        ["Gold / hour (obs.)"]="Золото / час",
+        ["Sampling every 15s"]="Замер каждые 15 с",
+        ["Build DPS (theory)"]="DPS билда (теория)",
+        ["Auto-sell conflict"]="Конфликт автопродажи",
+        ["tutorial / loading"]="обучение / загрузка",
+        ["Accelerates saving"]="Ускоряет накопление",
+        ["Waiting for circle"]="Ожидание кольца",
+        ["Racing | jump sent"]="Гонка: прыжок выполнен",
+        ["restoring switches"]="восстановление функций",
+        ["finish replacement"]="закончить замену",
+        ["Ore row not loaded"]="Строка руды не загружена",
+        ["Craft start failed"]="Не удалось начать ковку",
+        ["Invalid ore amount"]="Неверное количество руды",
+        ["Waiting for dialog"]="Ожидание окна",
+        ["Waiting for STRIKE"]="Ожидание STRIKE",
+        ["single-target est."]="оценка по одной цели",
+        ["Connection problem"]="Ошибка соединения",
+        ["Sell below Mythic"]="Продажа ниже мифика",
+        ["Brew queue (FIFO)"]="Очередь варки",
+        ["Swift DPS Greaves"]="Скоростные поножи DPS",
+        ["Swift DPS presets"]="Скоростные пресеты DPS",
+        ["Upgrade transport"]="Улучшать транспорт",
+        ["Waiting for state"]="Ожидание данных",
+        ["Waiting for Codex"]="Ожидание кодекса",
+        ["Confirmed min ore"]="Мин. расход руды",
+        ["Codex unavailable"]="Кодекс недоступен",
+        ["Waiting for forge"]="Ожидание ковки",
+        ["opening Frostpeak"]="Открытие Морозного пика",
+        ["waiting for gifts"]="ожидание подарков",
+        ["Race UI not found"]="Интерфейс гонки не найден",
+        ["Saving for target"]="Накопление на цель",
+        ["Waiting for board"]="Ожидание доски",
+        ["set KEEP manually"]="вручную выбери KEEP",
+        ["auto-sell blocked"]="автопродажа заблокирована",
+        ["Nominal tower DPS"]="Расчётный DPS башен",
+        ["Berserker Draught"]="Зелье берсерка",
+        ["Northstar Phoenix"]="Феникс Полярной звезды",
+        ["Detecting layout"]="Определение экрана",
+        ["ADD CUSTOM ORDER"]="ДОБАВИТЬ ЗАКАЗ",
+        ["Invalid accuracy"]="Неверная точность",
+        ["Swift DPS Gloves"]="Скоростные перчатки DPS",
+        ["Swift DPS Helmet"]="Скоростной шлем DPS",
+        ["Swift DPS Shield"]="Скоростной щит DPS",
+        ["Swift DPS Amulet"]="Скоростной амулет DPS",
+        ["SESSION OVERVIEW"]="СВОДКА СЕССИИ",
+        ["Observed gold in"]="Получено золота",
+        ["Resource Manager"]="Менеджер ресурсов",
+        ["Performance mode"]="Режим экономии",
+        ["Ready to collect"]="Можно собрать",
+        ["Reserve conflict"]="Конфликт резерва",
+        ["Forging order..."]="Ковка заказа...",
+        ["Strike requested"]="Удар отправлен",
+        ["No downed allies"]="Нет павших союзников",
+        ["Loadout rejected"]="Комплект отклонён",
+        ["Brakka Stonefist"]="Бракка Каменный Кулак",
+        ["Boost Auto-Sell"]="Автопродажа с бустом",
+        ["Auto Blacksmith"]="Автокузнец",
+        ["Cauldron: empty"]="Котёл пуст",
+        ["NEW FORGE ORDER"]="НОВЫЙ ЗАКАЗ КОВКИ",
+        ["Max Speed Boots"]="Ботинки (макс. скорость)",
+        ["Swift Crit Ring"]="Скоростное кольцо на крит",
+        ["BALANCE HISTORY"]="ИСТОРИЯ БАЛАНСА",
+        ["Dry run enabled"]="Включён тест без трат",
+        ["Save to persist"]="Сохрани для перезахода",
+        ["Visible results"]="Видимые результаты",
+        ["Damage received"]="Получено урона",
+        ["Paused for raid"]="Пауза: рейд",
+        ["collected input"]="нажатие выполнено",
+        ["Settings loaded"]="Настройки загружены",
+        ["before enabling"]="перед включением",
+        ["Need unreserved"]="Нужно свободных",
+        ["Dodge requested"]="Уклонение отправлено",
+        ["Loadout applied"]="Комплект применён",
+        ["Void Dragonling"]="Дракончик пустоты",
+        ["Crimson Warlord"]="Багровый военачальник",
+        ["Adaptive Forge"]="Автоковка",
+        ["Auto Close Ads"]="Автозакрытие рекламы",
+        ["Projected cash"]="Прогноз дохода",
+        ["Potion / batch"]="Зелье / партия",
+        ["Queue is empty"]="Очередь пуста",
+        ["Invalid amount"]="Неверное количество",
+        ["Queued loadout"]="Комплект в очереди",
+        ["Event priority"]="Приоритет событий",
+        ["observed spend"]="учтённые расходы",
+        ["Client modules"]="Модули клиента",
+        ["Request failed"]="Ошибка запроса",
+        ["No active brew"]="Нет активной варки",
+        ["Purchased once"]="Куплено один раз",
+        ["Retrying order"]="Повтор заказа",
+        ["Invalid target"]="Неверная цель",
+        ["Waiting for UI"]="Ожидание интерфейса",
+        ["Dragon Crystal"]="Кристалл дракона",
+        ["dragon_crystal"]="кристалл дракона",
+        ["Greater Potion"]="Большое зелье",
+        ["Ironskin Tonic"]="Тоник железной кожи",
+        ["Treasure Sense"]="Чутьё сокровищ",
+        ["Ember Wyrmling"]="Огненный дракончик",
+        ["Meteor Shower"]="Метеоритный дождь",
+        ["Apply loadout"]="Применение комплекта",
+        ["Stock Planner"]="Планировщик запасов",
+        ["Expected gain"]="Прирост дохода",
+        ["LOCKED ORDERS"]="ГОТОВЫЕ ЗАКАЗЫ",
+        ["Grade unknown"]="Ранг неизвестен",
+        ["Orders locked"]="Заказы готовы",
+        ["APPLY PREVIEW"]="ПРИМЕНИТЬ",
+        ["Optimizer off"]="Оптимизатор выключен",
+        ["taps/s target"]="нажатий/с (цель)",
+        ["Lode incoming"]="Геод приближается",
+        ["Batch selling"]="Групповая продажа",
+        ["No legal cell"]="Нет доступной клетки",
+        ["Craft started"]="Ковка начата",
+        ["unlock + hire"]="открыть и нанять",
+        ["Health Potion"]="Зелье здоровья",
+        ["Starborn Ilya"]="Звёздный Илья",
+        ["Void Revenant"]="Призрак пустоты",
+        ["Winter Gifts"]="Зимние подарки",
+        ["Mining Boost"]="Буст добычи",
+        ["Blast Master"]="Динамит",
+        ["Auto Collect"]="Автосбор зелий",
+        ["STOP LOADOUT"]="ОСТАНОВИТЬ",
+        ["Batch starts"]="Запуски серий",
+        ["Stock+queued"]="Запас + очередь",
+        ["Ore value/ea"]="Цена руды / шт.",
+        ["session only"]="только сессия",
+        ["/s (45s avg)"]="/с (сред. 45 с)",
+        ["(model only)"]="(только модель)",
+        ["Batch budget"]="Бюджет замены",
+        ["Storage full"]="Склад полон",
+        ["Cart limited"]="Лимит транспорта",
+        ["switches OFF"]="функции выключены",
+        ["Batch hiring"]="Групповой найм",
+        ["Boost active"]="Буст активен",
+        ["Invalid item"]="Неверный предмет",
+        ["Downed / out"]="Пал / выбыл",
+        ["Void Crystal"]="Кристалл пустоты",
+        ["Void Essence"]="Эссенция пустоты",
+        ["void_crystal"]="кристалл пустоты",
+        ["void_essence"]="эссенция пустоты",
+        ["Miner's Brew"]="Зелье шахтёра",
+        ["Lucky Elixir"]="Эликсир удачи",
+        ["Winter Storm"]="Зимняя буря",
+        ["Winter Race"]="Зимняя гонка",
+        ["Mother Lode"]="Мать-геод",
+        ["Winter Mine"]="Зимняя автошахта",
+        ["Candy Boost"]="Буст за леденцы",
+        ["Auto Strike"]="Автоудар",
+        ["Auto Revive"]="Автооживление",
+        ["Time to buy"]="До покупки",
+        ["Queue empty"]="Очередь пуста",
+        ["CHEAPER MIX"]="ДЕШЕВЛЕ",
+        ["Queue limit"]="Лимит очереди",
+        ["FORGE QUEUE"]="ОЧЕРЕДЬ КОВКИ",
+        ["SAVE TARGET"]="СОХРАНИТЬ ЦЕЛЬ",
+        ["Pet Manager"]="Менеджер питомцев",
+        ["SET RESERVE"]="УСТАНОВИТЬ РЕЗЕРВ",
+        ["Gifts first"]="Сначала подарки",
+        ["Diagnostics"]="Диагностика",
+        ["Mythic seen"]="Получено мификов",
+        ["MISSING API"]="НЕТ API",
+        ["Est. refund"]="Возврат (оценка)",
+        ["Input error"]="Ошибка нажатия",
+        ["Obstacle in"]="Препятствие через",
+        ["Boost ready"]="Буст готов",
+        ["No dynamite"]="Нет динамита",
+        ["Adapting to"]="Адаптация под",
+        ["candy canes"]="леденцов",
+        ["Native AUTO"]="Игровая AUTO",
+        ["Dodge first"]="Сначала уклонение",
+        ["discoveries"]="открытий",
+        ["Midas Tonic"]="Тоник Мидаса",
+        ["Void Elixir"]="Эликсир пустоты",
+        ["Pebble Pete"]="Камешек Пит",
+        ["Gemma Glint"]="Джемма Блеск",
+        ["Abyss Kaiju"]="Кайдзю бездны",
+        ["Update news"]="Новости обновления",
+        ["Waiting..."]="Ожидание...",
+        ["World Boss"]="Мировой босс",
+        ["Auto Drink"]="Автозелья",
+        ["Auto Dodge"]="Автоуклонение",
+        ["Sale model"]="Модель продаж",
+        ["EQUIP PETS"]="НАДЕТЬ ПЕТОВ",
+        ["EQUIP GEAR"]="НАДЕТЬ ВЕЩИ",
+        ["Boss first"]="Сначала босс",
+        ["ACK REVIEW"]="ПОДТВ. ПРОВЕРКУ",
+        ["Lode ended"]="Геод завершён",
+        ["Collecting"]="Сбор",
+        ["Snowflakes"]="Снежинки",
+        ["Greatsword"]="Двуручный меч",
+        ["Chestplate"]="Нагрудник",
+        ["greatsword"]="двуручный меч",
+        ["chestplate"]="нагрудник",
+        ["Thunderite"]="Громовит",
+        ["thunderite"]="громовит",
+        ["Old Kettle"]="Старый Кеттл",
+        ["Quick Paws"]="Быстрые лапы",
+        ["Shiny Coat"]="Блестящая шерсть",
+        ["Queue save"]="Сохранение очереди",
+        ["Pack offer"]="Предложение набора",
+        ["Auto Mine"]="Автошахта",
+        ["Auto Brew"]="Автоварка",
+        ["No target"]="Нет цели",
+        ["Cash flow"]="Доход",
+        ["Transport"]="Транспорт",
+        ["Lookahead"]="Планирование",
+        ["ore value"]="стоимость руды",
+        ["Set added"]="Комплект добавлен",
+        ["WORKSPACE"]="АКТИВНЫЕ ЗАДАЧИ",
+        ["CALCULATE"]="РАССЧИТАТЬ",
+        ["Set KEEP."]="Выбери KEEP (оставлять).",
+        ["available"]="доступны",
+        ["Hub queue"]="Очередь",
+        ["Attacking"]="Атака",
+        ["No shafts"]="Нет шахт",
+        ["Legendary"]="Легендарное",
+        ["Eclipsium"]="Эклипсиум",
+        ["Celestium"]="Целестий",
+        ["eclipsium"]="эклипсиум",
+        ["celestium"]="целестий",
+        ["Gold Rush"]="Золотая лихорадка",
+        ["Rusty Rae"]="Ржавая Рэй",
+        ["Empowered"]="Усиленный",
+        ["Yule Wyrm"]="Рождественский змей",
+        ["Frostpeak"]="Морозный пик",
+        ["Pet offer"]="Предложение питомца",
+        ["Settings"]="Настройки",
+        ["SETTINGS"]="НАСТРОЙКИ",
+        ["Language"]="Язык",
+        ["Required"]="Требуется",
+        ["2x boost"]="Буст ×2",
+        ["Recovery"]="Восстановление",
+        ["Captured"]="Сохранён",
+        ["Restored"]="Восстановлено",
+        ["end rate"]="итог. доход",
+        ["Ready in"]="Готово через",
+        ["no reply"]="нет ответа",
+        ["Rejected"]="Отклонено",
+        ["Cooldown"]="Откат",
+        ["Drinking"]="Использование зелья",
+        ["Accuracy"]="Точность",
+        ["Crucible"]="Тигель",
+        ["Applying"]="Применение",
+        ["Complete"]="Завершено",
+        ["Uncommon"]="Необычное",
+        ["Platinum"]="Платина",
+        ["Obsidian"]="Обсидиан",
+        ["Sapphire"]="Сапфир",
+        ["platinum"]="платина",
+        ["obsidian"]="обсидиан",
+        ["sapphire"]="сапфир",
+        ["Guardian"]="Защитник",
+        ["Ascended"]="Вознесённый",
+        ["Govarnie"]="Говарни",
+        ["AutoSave"]="Автосохранение",
+        ["Alchemy"]="Алхимия",
+        ["English"]="English",
+        ["Русский"]="Русский",
+        ["Unknown"]="Неизвестно",
+        ["ALL OFF"]="ВЫКЛ. ВСЁ",
+        ["Balance"]="Баланс",
+        ["Missing"]="Не хватает",
+        ["Payback"]="Окупаемость",
+        ["DETAILS"]="ПОДРОБНЕЕ",
+        ["3x rush"]="Буст ×3",
+        ["critDmg"]="крит. урон",
+        ["ability"]="способность",
+        ["PREVIEW"]="ПРОСМОТР",
+        ["CAPTURE"]="ЗАПОМНИТЬ",
+        ["Stopped"]="Остановлено",
+        ["Applied"]="Применён",
+        ["CLEARED"]="ПРОЙДЕНО",
+        ["Hit DPS"]="DPS ударов",
+        ["Revives"]="Оживления",
+        ["present"]="есть",
+        ["missing"]="отсутствует",
+        ["Passive"]="Фоновый режим",
+        ["Hitting"]="Удары",
+        ["Brewing"]="Варка",
+        ["to KEEP"]="на KEEP",
+        ["pending"]="в ожидании",
+        ["Upgrade"]="Улучшить",
+        ["Replace"]="Заменить",
+        ["Greaves"]="Поножи",
+        ["Mithril"]="Мифрил",
+        ["Emerald"]="Изумруд",
+        ["Eclipse"]="Эклипс",
+        ["mithril"]="мифрил",
+        ["emerald"]="изумруд",
+        ["Hoarder"]="Накопитель",
+        ["Krampus"]="Крампус",
+        ["Profile"]="Профиль",
+        ["Reserve"]="Резерв",
+        ["Loadout"]="Комплект",
+        ["Mining"]="Шахты",
+        ["Events"]="События",
+        ["active"]="активно",
+        ["Potion"]="Зелье",
+        ["atkPct"]="урон %",
+        ["defPct"]="защита %",
+        ["Queued"]="В очереди",
+        ["mining"]="добыча",
+        ["damage"]="урон",
+        ["Custom"]="Свой",
+        ["FAILED"]="ПРОВАЛ",
+        ["Damage"]="Урон",
+        ["Dodges"]="Уклонения",
+        ["(est.)"]="(оценка)",
+        ["Queues"]="Очереди",
+        ["Review"]="Проверь",
+        ["review"]="проверь",
+        ["Mine #"]="Шахта №",
+        ["Refill"]="Заполнение",
+        ["Closed"]="Закрыто",
+        ["Revive"]="Оживление",
+        ["budget"]="бюджет",
+        ["target"]="цель",
+        ["Normal"]="Обычное",
+        ["Common"]="Обычное",
+        ["Mythic"]="Мифическое",
+        ["Dagger"]="Кинжал",
+        ["Hammer"]="Молот",
+        ["Helmet"]="Шлем",
+        ["Gloves"]="Перчатки",
+        ["Shield"]="Щит",
+        ["Amulet"]="Амулет",
+        ["dagger"]="кинжал",
+        ["hammer"]="молот",
+        ["helmet"]="шлем",
+        ["gloves"]="перчатки",
+        ["shield"]="щит",
+        ["amulet"]="амулет",
+        ["Copper"]="Медь",
+        ["Silver"]="Серебро",
+        ["copper"]="медь",
+        ["silver"]="серебро",
+        ["Sturdy"]="Крепкий",
+        ["Fierce"]="Свирепый",
+        ["Digger"]="Копатель",
+        ["Forge"]="Ковка",
+        ["Raids"]="Рейды",
+        ["Tools"]="Инструм.",
+        ["TOOLS"]="ИНСТРУМЕНТЫ",
+        ["Phone"]="Телефон",
+        ["CLEAR"]="ОЧИСТИТЬ",
+        ["speed"]="скорость",
+        ["hpPct"]="здоровье %",
+        ["Grade"]="Ранг",
+        ["steps"]="шага",
+        ["Speed"]="Скорость",
+        ["Power"]="Сила",
+        ["Floor"]="Этаж",
+        ["Owned"]="В наличии",
+        ["State"]="Состояние",
+        ["ready"]="готово",
+        ["Error"]="Ошибка",
+        ["ore/s"]="руд/с",
+        ["net +"]="чистыми +",
+        ["per s"]="в сек.",
+        ["forge"]="ковка",
+        ["batch"]="партия",
+        ["chain"]="цепочка",
+        ["Retry"]="Повтор",
+        ["Lives"]="Жизни",
+        ["Frost"]="Мороз",
+        ["Place"]="Разместить",
+        ["Level"]="Уровень",
+        ["Stock"]="Запас",
+        ["Sword"]="Меч",
+        ["Spear"]="Копьё",
+        ["Pants"]="Поножи",
+        ["Boots"]="Ботинки",
+        ["sword"]="меч",
+        ["spear"]="копьё",
+        ["pants"]="поножи",
+        ["boots"]="ботинки",
+        ["Stone"]="Камень",
+        ["stone"]="камень",
+        ["Lucky"]="Удачливый",
+        ["Alpha"]="Альфа",
+        ["Build"]="Билд",
+        ["Added"]="Добавлено",
+        ["Home"]="Главная",
+        ["Tall"]="Вертикальный",
+        ["Wide"]="Широкий",
+        ["Stat"]="Стат",
+        ["none"]="нет",
+        ["crit"]="шанс крита",
+        ["Tank"]="Танк",
+        ["Raid"]="Рейд",
+        ["gold"]="золото",
+        ["drop"]="дроп",
+        ["raid"]="рейд",
+        ["Farm"]="Фарм",
+        ["SAVE"]="СОХРАНИТЬ",
+        ["LIVE"]="В БОЮ",
+        ["Free"]="Доступно",
+        ["Disk"]="Диск",
+        ["snow"]="снежинки",
+        ["Spot"]="Позиция",
+        ["brew"]="варка",
+        ["Sell"]="Продать",
+        ["Hire"]="Нанять",
+        ["hire"]="нанять",
+        ["Need"]="Нужно",
+        ["Sold"]="Продано",
+        ["Wave"]="Волна",
+        ["near"]="около",
+        ["Card"]="Карта",
+        ["Next"]="Следующий",
+        ["with"]="на",
+        ["Gold"]="Золото",
+        ["Drop"]="Дроп",
+        ["Crit"]="Крит",
+        ["Fine"]="Хорошее",
+        ["Rare"]="Редкое",
+        ["Epic"]="Эпическое",
+        ["Ring"]="Кольцо",
+        ["ring"]="кольцо",
+        ["Iron"]="Железо",
+        ["Ruby"]="Рубин",
+        ["iron"]="железо",
+        ["ruby"]="рубин",
+        ["Greg"]="Грег",
+        ["Save"]="Сохранение",
+        ["Gear"]="Экипировка",
+        ["OFF"]="ВЫКЛ",
+        ["Off"]="Выкл.",
+        ["ADD"]="ДОБАВИТЬ",
+        ["atk"]="урон",
+        ["def"]="защита",
+        ["min"]="мин",
+        ["Net"]="Чистая цена",
+        ["u/s"]="ед/с",
+        ["ATK"]="АТК",
+        ["DEF"]="ЗАЩ",
+        ["DPS"]="DPS",
+        ["Axe"]="Топор",
+        ["axe"]="топор",
+        ["Tin"]="Олово",
+        ["tin"]="олово",
+        ["ON"]="ВКЛ",
+        ["hp"]="здоровье",
+        ["Q:"]="Оч.:",
+        ["Lv"]="ур.",
+        ["HP"]="ОЗ",
+    }
+    for en,ru in pairs(words) do
+        local first=en:sub(1,1)
+        local b=L.buckets[first] or {}; L.buckets[first]=b
+        b[#b+1]={en,ru}
+    end
+    for _,b in pairs(L.buckets) do table.sort(b,function(a,c) return #a[1]>#c[1] end) end
+    local function word(c) return c~="" and c:match("[%w_]")~=nil end
+    function L.translate(raw)
+        if hub.v3.language~="ru" or type(raw)~="string" or raw=="" then return raw end
+        if words[raw] then return words[raw] end
+        if L.cache[raw] then return L.cache[raw] end
+        local out,i={},1
+        while i<=#raw do
+            local match
+            for _,p in ipairs(L.buckets[raw:sub(i,i)] or {}) do
+                local en=p[1]; local last=i+#en-1
+                if raw:sub(i,last)==en
+                    and (not word(en:sub(1,1)) or not word(raw:sub(i-1,i-1)) or i==1)
+                    and (not word(en:sub(-1)) or not word(raw:sub(last+1,last+1))) then match=p; break end
+            end
+            if match then out[#out+1]=match[2]; i=i+#match[1]
+            else out[#out+1]=raw:sub(i,i); i=i+1 end
+        end
+        local result=table.concat(out)
+        if L.cacheCount>=1024 then L.cache={}; L.cacheCount=0 end
+        L.cache[raw]=result; L.cacheCount=L.cacheCount+1
+        return result
+    end
+    function L.raw(o)
+        local r=L.records[o]
+        if r and o.Text==r.rendered then return r.raw end
+        return o.Text
+    end
+    local function render(o,r)
+        local t=L.translate(r.raw)
+        r.rendered=t
+        if o.Text~=t then o.Text=t end
+    end
+    function L.bind(o)
+        if not (o:IsA("TextLabel") or o:IsA("TextButton")) then return end
+        local r={raw=o.Text,rendered=o.Text}; L.records[o]=r
+        o:GetPropertyChangedSignal("Text"):Connect(function()
+            if o.Text==r.rendered then return end
+            r.raw=o.Text; render(o,r)
+        end)
+        render(o,r)
+    end
+    function L.refresh()
+        for o,r in pairs(L.records) do
+            if o.Parent then
+                if o.Text~=r.rendered then r.raw=o.Text end
+                render(o,r)
+            end
+        end
+    end
+end
+
 local function buildHubUI()
 local groups={Events={"gifts","meteors","race","boss","boost","shopboost","lode","blast","ads"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smith","smithnative","gearsell"},Raids={"raiddodge","raidstrike","raidrevive"}}
 local tabs={"Home","Mining","Forge","Events","Alchemy","Raids","Tools","Settings"}
@@ -2652,7 +3447,7 @@ local C={bg=Color3.fromRGB(19,22,28),card=Color3.fromRGB(32,37,46),text=Color3.f
 local function new(class,parent,props)
     local o=Instance.new(class)
     for k,v in pairs(props or {}) do o[k]=v end
-    o.Parent=parent; return o
+    o.Parent=parent; hub.locale.bind(o); return o
 end
 local function corner(o,r) new("UICorner",o,{CornerRadius=UDim.new(0,r)}) end
 local function label(p,t,x,y,w,h,size,col,bold)
@@ -2668,7 +3463,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.4  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.5  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -2681,7 +3476,7 @@ local function switch(name)
     for k,p in pairs(pages) do p.Visible=k==name; tabButtons[k].BackgroundColor3=k==name and C.on or C.card end
 end
 for i,name in ipairs(tabs) do
-    local tab=btn(body,name,10+((i-1)%4)*78,32+math.floor((i-1)/4)*32,74,28,C.card); tab.TextSize=12
+    local tab=btn(body,name,10+((i-1)%4)*78,32+math.floor((i-1)/4)*32,74,28,C.card); tab.TextSize=11
     tabButtons[name]=tab
     local scroll=new("ScrollingFrame",body,{Position=UDim2.fromOffset(10,100),Size=UDim2.fromOffset(310,340),BackgroundTransparency=1,BorderSizePixel=0,CanvasSize=UDim2.fromOffset(0,0),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollBarThickness=3,ScrollBarImageColor3=C.muted,ScrollingDirection=Enum.ScrollingDirection.Y,Visible=false})
     new("UIListLayout",scroll,{Padding=UDim.new(0,6),SortOrder=Enum.SortOrder.LayoutOrder})
@@ -2902,7 +3697,7 @@ do
         if k and (not val or val<0) then report.Text="Invalid stat filter"; return end
         if #Q.queue+count>100 then report.Text="Queue limit: 100"; return end
         for _=1,count do local ok,why=hub.smithAdd(types[ti],R.Qualities[qi].id,acc,ores,k,val); if not ok then report.Text=why; return end end
-        report.Text="Queued x"..count; msg.Text=report.Text
+        report.Text="Queued x"..count; msg.Text=hub.locale.raw(report)
     end)
     connect(preview.Activated,function() local o,a=readInputs(); if o then showPreview(o,a) else report.Text=a end end)
     connect(alt.Activated,function()
@@ -3177,7 +3972,17 @@ do
     local raidText=textBlock(analytics,"Join a raid to track the session.",11,8,280,212,11,C.muted)
     fold(rp,analytics,"Raid analytics / previous run",5,true)
     -- Settings: event policy, performance, save/recover, diagnostics.
-    local st=pages.Settings; local pref=panel(st,144,1)
+    local st=pages.Settings
+    local lang=panel(st,51,0)
+    label(lang,"Interface language",11,10,153,30,12,C.text,true)
+    local languageButton=btn(lang,V.language=="ru" and "Русский" or "English",171,10,124,30,C.on)
+    connect(languageButton.Activated,function()
+        V.language=V.language=="ru" and "en" or "ru"
+        languageButton.Text=V.language=="ru" and "Русский" or "English"
+        hub.locale.refresh()
+        V.queueChanged()
+    end)
+    local pref=panel(st,144,1)
     label(pref,"Event priority",11,5,280,22,12,C.accent,true)
     cycle(pref,{"Boss first","Gifts first"},V.eventPolicy,10,29,285,30,function(v) V.eventPolicy=v end)
     option(pref,"eco","Performance mode",65)
@@ -3304,7 +4109,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.4  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.5  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -3459,7 +4264,7 @@ connect(RS.Heartbeat,function(dt)
                 t.transport.Text="Transport: "..(model and (fmt(model.total).." / "..fmt(model.transport).." ore/s") or "--")
                 t.reason.Text=p and p.package and ("Batch budget: "..amount(p.package.gross).." | Est. refund: "..amount(p.package.refund).." | Net: "..amount(p.package.net)) or p and p.bridge and ("Accelerates saving: "..p.bridge.." / "..duration(p.bridgeTime)) or model and (model.mode..(model.stored>=model.cap and " / Storage full" or model.total>model.transport and " / Cart limited" or "")) or ""
                 t.projected.Text=p and p.pathCount and (p.pathCount.." steps / "..duration(p.horizon).." | end rate "..fmt(p.projected).."/s | net +"..fmt(p.netHorizon)) or "Lookahead: baseline / measuring"
-                if p and p.projections then t.projected.Text=t.projected.Text.."\n5/15/60m: "..fmt(p.projections[300]).." / "..fmt(p.projections[900]).." / "..fmt(p.projections[3600]).." per s" end
+                if p and p.projections then t.projected.Text=hub.locale.raw(t.projected).."\n5/15/60m: "..fmt(p.projections[300]).." / "..fmt(p.projections[900]).." / "..fmt(p.projections[3600]).." per s" end
             end
             end
         end
@@ -3480,12 +4285,12 @@ connect(RS.Heartbeat,function(dt)
             brewTime.Text=remaining>0 and ("Ready in "..math.ceil(remaining).." s") or "Ready to collect"
             fill.Size=UDim2.fromScale(recipe and math.clamp(1-remaining/(recipe.secs*brew.n),0,1) or 0,1)
         else brewTitle.Text="Cauldron: empty"; brewTime.Text="Hub queue: "..#hub.queue; fill.Size=UDim2.fromScale(0,1) end
-        if brew then brewTime.Text=brewTime.Text.." | Q:"..#(s.alchemy.queue or {}) end
+        if brew then brewTime.Text=hub.locale.raw(brewTime).." | Q:"..#(s.alchemy.queue or {}) end
         end
         fitHub()
     end
 end)
-print("[Pixel Hub v3.4] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.5] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
