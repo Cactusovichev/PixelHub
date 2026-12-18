@@ -1,4 +1,4 @@
--- PIXEL HUB v3.9 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.10 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -629,10 +629,34 @@ do
     end
 end
 
+-- Match ReplicatedStorage.Shared.Util.fmt from the current client.
+-- Keep calculations and numeric inputs untouched; formatting is display-only.
+do
+    local ok,util=pcall(function() return require(shared.Util) end)
+    if ok and type(util)=="table" and type(util.fmt)=="function" then
+        hub.numberFormat=util.fmt
+    else
+        local suffix={"","K","M","B","T","Qa","Qi","Sx","Sp","Oc","No","Dc"}
+        hub.numberFormat=function(n)
+            if math.abs(n)<1000 then
+                return n==math.floor(n) and tostring(n) or string.format("%.1f",n)
+            end
+            local i=1
+            while math.abs(n)>=1000 and i<#suffix do
+                n=n/1000; i=i+1
+            end
+            return string.format(math.abs(n)>=100 and "%.0f%s" or "%.1f%s",n,suffix[i])
+        end
+    end
+end
 local function fmt(n)
+    n=tonumber(n)
+    if not n or n~=n then return "--" end
     if n==math.huge then return "inf" end
-    if math.abs(n)>=100000 then return string.format("%.3g",n) end
-    return string.format("%.2f",n)
+    if n==-math.huge then return "-inf" end
+    -- Preserve small fractional stat precision while matching the game's large numbers.
+    if math.abs(n)<1 and n~=0 then return string.format("%.2f",n) end
+    return hub.numberFormat(n)
 end
 -- All economic actions share a lock. Wait for a new state before acting again.
 local actionBusy, actionSnapshot, actionTime=false,nil,-math.huge
@@ -2830,7 +2854,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.9: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.10: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -3628,6 +3652,15 @@ do
     end
     local function render(o,r)
         local t=L.translate(r.raw)
+        -- Normalize standalone scientific-notation values in both languages.
+        -- Do not modify IDs or editable TextBoxes.
+        if t:find("[eE]") then
+            t=t:gsub("%f[%w_]%d+%.?%d*[eE][%+%-]?%d+%f[^%w_]",function(token)
+                local n=tonumber(token)
+                if n and n<math.huge and n>=1000 then return fmt(n) end
+                return token
+            end)
+        end
         r.rendered=t
         if o.Text~=t then o.Text=t end
     end
@@ -3674,7 +3707,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.9  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.10  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4176,8 +4209,8 @@ do
     if #ids==0 then for _,id in ipairs(V.F.OreOrder) do ids[#ids+1]=id end end
     for _,r in ipairs(Alchemy.Recipes) do if not table.find(ids,r.id) then ids[#ids+1]=r.id end end
     if #ids==0 then ids={"stone"} end
-    local ore=ids[1]; local reserveInput=input(res,tostring(V.reserve(ore)),205,31,90,31)
-    cycle(res,ids,ore,10,31,190,31,function(id) ore=id; reserveInput.Text=tostring(V.reserve(id)) end)
+    local ore=ids[1]; local reserveInput=input(res,string.format("%.0f",V.reserve(ore)),205,31,90,31)
+    cycle(res,ids,ore,10,31,190,31,function(id) ore=id; reserveInput.Text=string.format("%.0f",V.reserve(id)) end)
     local reserveText=textBlock(res,"",11,68,280,54,11,C.muted)
     local reserveSave=btn(res,"SET RESERVE",10,132,285,30,C.on)
     connect(reserveSave.Activated,function()
@@ -4272,7 +4305,7 @@ do
             fStats.Text="Batch starts: "..f.starts.." | Visible results: "..f.visible.."\nMythic seen: "..f.mythic.." | Confirmed min ore: "..fmt(f.ore).."\nNative skipped results are not counted."
         elseif page=="Alchemy" then
             local r=Alchemy.ById[rid]; local value=0; for _,n in ipairs(r.needs) do value=value+(Materials.ById[n[1]] and Materials.ById[n[1]].value or Items.ById[n[1]] and Items.ById[n[1]].value or 0)*n[2] end
-            stock.Text="Stock+queued: "..V.alchemyStock(s,rid).." | Ore value/ea "..fmt(value)
+            stock.Text="Stock+queued: "..fmt(V.alchemyStock(s,rid)).." | Ore value/ea "..fmt(value)
         elseif page=="Raids" then
             local a=V.raid.active or V.raid.history[#V.raid.history]
             local ok,h=pcall(Formula.heroStats,s); local theory=ok and ("\nBuild DPS (theory): "..fmt(V.dps(h)).." | Power "..fmt(h.power)) or ""
@@ -4331,7 +4364,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.9  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.10  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -4525,7 +4558,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.9] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.10] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
