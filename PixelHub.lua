@@ -1,4 +1,4 @@
--- PIXEL HUB v3.25 | Client build 2026-12-18 17:22:49
+-- PIXEL HUB v3.26 | Client build 2026-12-18 17:22:49
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -1203,7 +1203,12 @@ function Econ.captureGoal(a,s,winter)
     local sh=view.shafts[a.shaft]
     local g={kind=a.kind,shaft=a.shaft,worker=a.worker,idx=a.idx,
         fromLevel=a.fromLevel,oldLevel=a.oldLevel,oldWorker=a.oldWorker,
-        transportLevel=a.transportLevel,storageLevel=a.storageLevel}
+        transportLevel=view.transportLevel,storageLevel=view.storageLevel}
+    if sh then
+        g.fromLevel=sh.level
+        local w=a.idx and sh.miners[a.idx]
+        if w then g.oldLevel=w.l; g.oldWorker=w.t end
+    end
     if a.kind=="hire" then
         local count=0
         for _,w in ipairs(sh.miners) do if w.t==a.worker then count=count+1 end end
@@ -1232,57 +1237,58 @@ function Econ.goalState(g,s,winter,model,conversion)
     local function validLevel(n) return type(n)=="number" and n>=0 and n%1==0 end
     local function wait(reason) return nil,"wait",reason end
     local function done() return nil,"done" end
-    if not validLevel(g.shaft) or g.shaft<1 then return wait("Saved target invalid; review mine") end
+    local function stale() return nil,"stale" end
+    if g.kind~="transport" and g.kind~="storage" and (not validLevel(g.shaft) or g.shaft<1) then return stale() end
     if g.kind=="transport" then
-        if not validLevel(g.transportLevel) then return wait("Saved target invalid; review mine") end
+        if not validLevel(g.transportLevel) then return stale() end
         if view.transportLevel>g.transportLevel then return done() end
-        if view.transportLevel~=g.transportLevel then return wait("Saved target state changed") end
+        if view.transportLevel~=g.transportLevel then return stale() end
         if not hub.v3.transport then return wait("Saved target: enable transport option") end
         c=f.transportCost(view.transportLevel)
     elseif g.kind=="storage" then
-        if not validLevel(g.storageLevel) then return wait("Saved target invalid; review mine") end
+        if not validLevel(g.storageLevel) then return stale() end
         if view.storageLevel>g.storageLevel then return done() end
-        if view.storageLevel~=g.storageLevel then return wait("Saved target state changed") end
+        if view.storageLevel~=g.storageLevel then return stale() end
         if not hub.v3.storage then return wait("Saved target: enable storage option") end
         c=f.storageCost(view.storageLevel)
     elseif g.kind=="unlock" then
-        if not defs[g.shaft] or not Workers.ById[g.worker] then return wait("Saved target invalid; review mine") end
+        if not defs[g.shaft] or not Workers.ById[g.worker] then return stale() end
         if sh then
             -- An unlock plan includes the first hire. Complete it if still empty.
             if #sh.miners>0 then return done() end
             c=f.hireCost(g.shaft,g.worker,0); a.firstHire=true
             x=cloneShaft(sh); x.miners[1]={t=g.worker,l=1}
         else
-            if g.shaft~=#view.shafts+1 then return wait("Saved target state changed") end
+            if g.shaft~=#view.shafts+1 then return stale() end
             if not hub.v3.unlock then return wait("Saved target: enable unlock option") end
             c=defs[g.shaft].unlockCost+f.hireCost(g.shaft,g.worker,0)
         end
-    elseif not sh or not sh.miners then return wait("Saved target mine missing")
+    elseif not sh or not sh.miners then return stale()
     elseif g.kind=="shaft" then
-        if not validLevel(g.fromLevel) then return wait("Saved target invalid; review mine") end
+        if not validLevel(g.fromLevel) then return stale() end
         if sh.level>g.fromLevel then return done() end
-        if sh.level~=g.fromLevel then return wait("Saved target state changed") end
+        if sh.level~=g.fromLevel then return stale() end
         c=f.shaftUpgradeCost(g.shaft,sh.level)
         x=cloneShaft(sh); x.level=x.level+1
     elseif g.kind=="upgrade" then
-        if not validLevel(g.oldLevel) or not validLevel(g.idx) then return wait("Saved target invalid; review mine") end
+        if not validLevel(g.oldLevel) or not validLevel(g.idx) then return stale() end
         local w=sh.miners[g.idx]
-        if not w or w.t~=g.worker then return wait("Saved target worker changed; review mine") end
+        if not w or w.t~=g.worker then return stale() end
         if w.l>g.oldLevel then return done() end
-        if w.l~=g.oldLevel or not Econ.canUpgradeMiner(w) then return wait("Saved target worker changed; review mine") end
+        if w.l~=g.oldLevel or not Econ.canUpgradeMiner(w) then return stale() end
         c=f.minerUpgradeCost(g.shaft,w)
         x=cloneShaft(sh); x.miners[g.idx].l=w.l+1
     elseif g.kind=="hire" then
-        if not Workers.ById[g.worker] or not validLevel(g.targetCount) or g.targetCount<1 then return wait("Saved target invalid; review mine") end
+        if not Workers.ById[g.worker] or not validLevel(g.targetCount) or g.targetCount<1 then return stale() end
         local count=0
         for _,w in ipairs(sh.miners) do if w.t==g.worker then count=count+1 end end
         if count>=g.targetCount then return done() end
-        if #sh.miners>=f.maxMiners(s) then return wait("Saved target: no free miner slot") end
+        if #sh.miners>=f.maxMiners(s) then return stale() end
         c=(not winter and f.freeHire(s,g.shaft,g.worker)) and 0 or f.hireCost(g.shaft,g.worker,#sh.miners)
         x=cloneShaft(sh); x.miners[#x.miners+1]={t=g.worker,l=1}
     elseif g.kind=="batch" then
         local p=g.package
-        if type(p)~="table" or type(p.sales)~="table" or not validLevel(p.count) or p.count<1 or not Workers.ById[p.worker] then return wait("Saved target invalid; review mine") end
+        if type(p)~="table" or type(p.sales)~="table" or not validLevel(p.count) or p.count<1 or not Workers.ById[p.worker] then return stale() end
         local actual=Econ.roster(sh)
         if actual==p.after then return done() end
         if actual~=p.before then
@@ -1313,7 +1319,7 @@ function Econ.goalState(g,s,winter,model,conversion)
             if not check or check.after~=p.after then return wait("Saved batch capacity changed") end
             a.package=check; x=nextSh; c=check.net; need=check.gross; refund=check.refund
         end
-    else return wait("Saved target invalid; review mine") end
+    else return stale() end
     need=need or c
     if type(c)~="number" or type(need)~="number" or c~=c or need~=need or c<0 or need<0 or need==math.huge or c==math.huge then
         return wait("Saved target cost unavailable")
@@ -1454,9 +1460,10 @@ local function mineStep(winter)
             real,measured,conversion=cashRate(winter); forecast=model.current*conversion
             local state,reason
             a,state,reason=Econ.goalState(goal,s,winter,model,conversion)
-            if state=="done" then
+            if state=="done" or state=="stale" then
                 Econ.setGoal(m,nil)
-                status(m,"Saved target purchased; selecting next")
+                m.planInfo=nil
+                status(m,state=="done" and "Saved target purchased; selecting next" or "Saved target obsolete; selecting next")
                 return
             elseif state~="ready" then
                 local ok,label=pcall(mineTarget,goal,winter)
@@ -3144,7 +3151,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.25: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.26: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -4028,7 +4035,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.25  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.26  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4517,7 +4524,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.25  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.26  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4750,7 +4757,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.25] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.26] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
