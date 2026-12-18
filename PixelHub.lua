@@ -1,4 +1,4 @@
--- PIXEL HUB v3.13 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.14 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -1626,40 +1626,78 @@ do
         else status(m,"Selected potions handled / none selected") end
     end,function() pending={} end)
 end
-local function anyPotion(s,now)
-    for id,untilT in pairs(s.buffs or {}) do
-        local r=Alchemy.ById[id]
-        if r and r.buff and untilT>now then return true end
-    end
-    return false
-end
-register("autosell","Boost Auto-Sell","Native auto-sell only while boost + potion",1.5,function(m)
-    local s=Store.state; if not s or not s.autoSell then status(m,"Waiting for auto-sell state"); return end
-    local now,b,active,rush=boostState(s)
-    local wanted=m.enabled and (active or rush) and anyPotion(s,now)
+-- Match the native coin potion timer, independently of mining boosts.
+register("autosell","Coin Potion Auto-Sell","Native auto-sell only while Midas Tonic is active",0.5,function(m)
+    local s=Store.state
+    if not s or type(s.autoSell)~="table" then status(m,"Waiting for auto-sell state"); return end
+    local coinActive=(tonumber(s.buffs and s.buffs.midas_tonic) or 0)>Store.now()
     local current=s.autoSell.on==true
-    if wanted then
-        if not m.owns and current then status(m,"Already ON (manual)"); return end
-        if not current then
-            status(m,"Enabling native auto-sell")
-            local ok,res=act(m,"autoSell","on")
-            if ok then m.owns=true; m.cleanup=not m.enabled
-            elseif ok==false and (not res or res.msg=="Connection problem") then
-                m.enabled=false; status(m,"Uncertain auto-sell result; check in game")
-            end
-        else status(m,"Active: boost + potion") end
-    elseif m.owns then
-        if current then
-            status(m,"Restoring auto-sell OFF")
-            local ok,res=act(m,"autoSell","on")
-            if ok then m.owns=false; m.cleanup=false
-            elseif ok==false and (not res or res.msg=="Connection problem") then
-                m.owns=false; m.cleanup=false; m.enabled=false
-                status(m,"Uncertain restore; check auto-sell in game")
-            end
-        else m.owns=false; m.cleanup=false; status(m,m.enabled and "Waiting for boost + potion" or "Off") end
-    else m.cleanup=false; status(m,m.enabled and "Waiting for boost + potion" or "Off") end
+    local wanted=m.enabled and coinActive
+    local p=m.sellPending
+    if p and current~=p.before then m.sellPending=nil; p=nil end
+    if p then status(m,"Waiting for auto-sell confirmation"); return end
+    if not m.enabled and not m.owns and not m.cleanup then return end
+    if current==wanted then
+        m.owns=wanted
+        m.cleanup=false
+        status(m,wanted and "Active: coin potion" or (m.enabled and "Waiting for coin potion" or "Off"))
+        return
+    end
+    status(m,wanted and "Enabling native auto-sell" or "Restoring auto-sell OFF")
+    local ok,res=act(m,"autoSell","on")
+    if ok==nil then return end
+    if ok or not (res and res.ok==false and res.msg and res.msg~="Connection problem") then
+        m.sellPending={before=current}
+        if wanted then m.owns=true end
+        m.cleanup=not m.enabled and (m.owns or m.sellPending~=nil)
+    end
+end,function()
+    local m=hub.modules.autosell
+    m.sellPending=nil
 end)
+
+-- Greg's Trials: claim completed steps using the native game's progress function.
+do
+    local Goals=require(cfg.Goals)
+    local pending=nil
+    local retryAt=0
+    local function gregKey(g)
+        if not g then return "none" end
+        return tostring(g.step)..":"..tostring(g.runs)..":"..tostring(g.base)
+    end
+    register("greg","Auto Greg Trials","Claim completed trials and start the next run",2,function(m)
+        local s=Store.state
+        if not s or not s.tutorialDone then status(m,"Waiting for game state"); return end
+        local g=s.greg
+        local key=gregKey(g)
+        if pending then
+            if key~=pending then pending=nil
+            else status(m,"Waiting for Greg confirmation"); return end
+        end
+        if os.clock()<retryAt then return end
+        local total=#Goals.Greg.Steps
+        local action
+        if not g or (type(g.step)=="number" and g.step>total) then
+            action="gregStart"
+            status(m,"Starting Greg trials")
+        elseif type(g.step)=="number" and Goals.Greg.Steps[g.step] then
+            local progress,target=Goals.gregProgress(s)
+            if type(progress)~="number" or type(target)~="number" then status(m,"Waiting for Greg progress"); return end
+            status(m,"Greg trial "..g.step.."/"..total.." | "..fmt(math.min(progress,target)).." / "..fmt(target))
+            if progress>=target then action="gregClaim" end
+        end
+        if not action then return end
+        local ok,res=act(m,action)
+        if ok~=nil then
+            if ok or not (res and res.ok==false and res.msg and res.msg~="Connection problem") then
+                pending=key
+                status(m,"Waiting for Greg confirmation")
+            else
+                retryAt=os.clock()+15
+            end
+        end
+    end,function() pending=nil; retryAt=0 end)
+end
 -- Keep meteor claims above the game's configured minGap.
 hub.modules.meteors.interval=math.max(0.65,EventConfig.Meteor.minGap+0.05)
 -- Navigation arbiter. Active minigames > special gift events > boss > meteor > blast > race.
@@ -2463,11 +2501,23 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.13: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.14: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["Coin Potion Auto-Sell"]="Автопродажа с зельем монет",
+        ["Native auto-sell only while Midas Tonic is active"]="Продажа только при действующем зелье монет",
+        ["Active: coin potion"]="Активно: зелье монет",
+        ["Waiting for coin potion"]="Ожидание зелья монет",
+        ["Waiting for auto-sell confirmation"]="Ожидание подтверждения автопродажи",
+        ["Auto Greg Trials"]="Автоквест Грега",
+        ["Claim completed trials and start the next run"]="Получение наград и повтор испытаний",
+        ["Waiting for game state"]="Ожидание состояния игры",
+        ["Waiting for Greg confirmation"]="Ожидание подтверждения Грега",
+        ["Starting Greg trials"]="Запуск испытаний Грега",
+        ["Waiting for Greg progress"]="Ожидание прогресса Грега",
+        ["Greg trial"]="Испытание Грега",
         ["Custom forge order"]="Свой заказ ковки",
         ["Stop forge / brew before review"]="Останови ковку и варку перед проверкой",
         ["Finish active forge result before review"]="Закрой результат ковки перед проверкой",
@@ -3246,9 +3296,9 @@ do
 end
 
 local function buildHubUI()
-local groups={Events={"race","gifts","meteors","boss","boost","shopboost","lode","blast","ads"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smithnative"},Raids={"raiddodge","raidstrike","raidrevive","raidrepeat"}}
+local groups={Events={"race","gifts","meteors","boss","boost","shopboost","lode","blast","ads","greg"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smithnative"},Raids={"raiddodge","raidstrike","raidrevive","raidrepeat"}}
 local tabs={"Mining","Forge","Events","Alchemy","Raids","Settings"}
-local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smithnative","ads","raiddodge","raidstrike","raidrevive","raidrepeat","smartbrew"}
+local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smithnative","ads","raiddodge","raidstrike","raidrevive","raidrepeat","smartbrew","greg"}
 local C={bg=Color3.fromRGB(19,22,28),card=Color3.fromRGB(32,37,46),text=Color3.fromRGB(240,243,248),muted=Color3.fromRGB(147,159,175),accent=Color3.fromRGB(255,154,66),on=Color3.fromRGB(34,150,108),off=Color3.fromRGB(60,68,82)}
 local function new(class,parent,props)
     local o=Instance.new(class)
@@ -3269,11 +3319,11 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.13  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.14  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
-local summary=label(body,"0 / 22 active",14,0,180,25,12,C.muted,true)
+local summary=label(body,"0 / 23 active",14,0,180,25,12,C.muted,true)
 local pages,tabButtons,rows={},{},{}
 local selected="Mining"
 local function switch(name)
@@ -3292,7 +3342,7 @@ local function toggle(m,value)
     if m.enabled==value then return end
     if value and hub.v3.blockedQueue(m.id) then status(m,"Interrupted order: review queues in Settings"); return end
     m.enabled=value; m.generation=m.generation+1; m.next=0
-    if m.id=="autosell" then m.cleanup=not value and m.owns==true end
+    if m.id=="autosell" then m.cleanup=not value and (m.owns==true or m.sellPending~=nil) end
     if m.reset then m.reset() end
     m.status=value and (m.id=="forge" and "Waiting for forge" or "Waiting...") or "Off"
     if m.id=="mine" or m.id=="wintermine" then
@@ -3743,7 +3793,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.13  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.14  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -3801,16 +3851,17 @@ local function run(m,dt)
     if hub.v3.blockedQueue(m.id) then status(m,"Interrupted order: review queues in Settings"); return end
     m.maintenanceOnly=false
     local maintain=m.id=="potions" and hub.hasMaintainedPotion()
+    local coinSell=m.id=="autosell"
     -- A visible forge round is already in progress. A stale event or replay
     -- reservation must not suppress the timing module for that existing round.
     local liveForge=m.id=="forge" and inForge()
-    if not liveForge and hub.v3.siegeActive and hub.v3.siegeActive() and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
+    if not coinSell and not liveForge and hub.v3.siegeActive and hub.v3.siegeActive() and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for Frost Siege"); return end
     end
-    if not liveForge and (raidRoot() or (hub.raidReplayPending and hub.raidReplayPending())) and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
+    if not coinSell and not liveForge and (raidRoot() or (hub.raidReplayPending and hub.raidReplayPending())) and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for raid"); return end
     end
-    if m.id~="forge" and m.id~="smithnative" and m.id~="race" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending and (inForge() or inRace() or hub.nativeCraftBusy()) then
+    if not coinSell and m.id~="forge" and m.id~="smithnative" and m.id~="race" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending and (inForge() or inRace() or hub.nativeCraftBusy()) then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for minigame"); return end
     end
     m.busy=true
@@ -3939,7 +3990,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.13] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.14] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
