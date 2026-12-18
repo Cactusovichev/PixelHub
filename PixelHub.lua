@@ -1,4 +1,4 @@
--- PIXEL HUB v3.18 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.19 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -443,7 +443,7 @@ local EventConfig=require(cfg.Events)
 -- v3: bounded planning and session helpers. All new spending options are opt-in.
 do
     local V={horizon=900,depth=3,transport=false,storage=false,unlock=false,dry=false,eco=false,
-        targets={},switchProfiles={},eventPolicy="Gifts first",logs={},
+        targets={},mineGoals={},switchProfiles={},eventPolicy="Gifts first",logs={},
         saveMessage="Not saved",settingsVersion=1,resume=true,language="en"}
     hub.v3=V
     local Http=game:GetService("HttpService")
@@ -524,6 +524,12 @@ do
         if data.queuesUncertain and not V.savedQueues then V.queueLegacyLost=true end
         if type(data.potions)=="table" then V.savedPotions=data.potions end
         if type(data.switches)=="table" then V.savedSwitches=data.switches end
+        V.mineGoals={}
+        if type(data.mineGoals)=="table" then
+            for _,id in ipairs({"mine","wintermine"}) do
+                if type(data.mineGoals[id])=="table" then V.mineGoals[id]=data.mineGoals[id] end
+            end
+        end
         V.mineRecovery={}
         if type(data.mineRecovery)=="table" then
             for _,id in ipairs({"mine","wintermine"}) do if data.mineRecovery[id]==true then V.mineRecovery[id]=true end end
@@ -536,7 +542,7 @@ do
         local switches={}; for id,m in pairs(hub.modules) do switches[id]=m.enabled==true end
         local data={version=1,account=V.path,horizon=V.horizon,depth=V.depth,transport=V.transport,storage=V.storage,unlock=V.unlock,eco=V.eco,dry=V.dry,resume=V.resume,language=V.language,
             targets=V.targets,switchProfiles=V.switchProfiles,eventPolicy=V.eventPolicy,potions=hub.potions,
-            switches=switches,selectedRecipe=hub.selectedRecipe,batch=hub.batch,mineRecovery=V.mineRecovery or {}}
+            switches=switches,selectedRecipe=hub.selectedRecipe,batch=hub.batch,mineRecovery=V.mineRecovery or {},mineGoals=V.mineGoals or {}}
         local Q=hub.smithOrders
         local a=Q and Q.nativePending
         data.queues={brew=hub.queue or {},forge=Q and Q.queue or {}}
@@ -1160,6 +1166,142 @@ local function mineTarget(a,winter)
     if a.kind=="replace" then return shaft.."\nReplace "..workerName(a.oldWorker).." with "..workerName(a.worker) end
     return shaft.."\nHire "..workerName(a.worker)
 end
+-- Persistent investment goal. Store only plain, finite data, not a live model
+-- or beam-search projections. A changing balance never changes the goal.
+function Econ.setGoal(m,g)
+    hub.v3.mineGoals[m.id]=g
+    m.goalAwait=nil
+    hub.v3.queueChanged()
+end
+function Econ.captureGoal(a,s,winter)
+    local view=winter and s.winter or s
+    local sh=view.shafts[a.shaft]
+    local g={kind=a.kind,shaft=a.shaft,worker=a.worker,idx=a.idx,
+        fromLevel=a.fromLevel,oldLevel=a.oldLevel,oldWorker=a.oldWorker,
+        transportLevel=a.transportLevel,storageLevel=a.storageLevel}
+    if a.kind=="hire" then
+        local count=0
+        for _,w in ipairs(sh.miners) do if w.t==a.worker then count=count+1 end end
+        g.targetCount=count+1
+    elseif a.kind=="batch" then
+        local p=a.package
+        if not p or not sh then return nil end
+        g.package={sales=p.sales,worker=p.worker,count=p.count,before=p.before,after=p.after}
+        g.initial={level=sh.level,miners={}}
+        for i,w in ipairs(sh.miners) do g.initial.miners[i]={t=w.t,l=w.l} end
+    elseif a.kind=="replace" then
+        -- Current planner uses batches instead of single-slot replacements.
+        return nil
+    end
+    return g
+end
+-- Reconstruct the same goal against the current authoritative state.
+-- 'done' is returned only when the intended purchase is visible in that state.
+function Econ.goalState(g,s,winter,model,conversion)
+    local view=winter and s.winter or s
+    local f=winter and Winter.F or Formula
+    local defs=winter and Winter.Shafts or Shafts
+    local sh=view.shafts[g.shaft]
+    local a=copy(g)
+    local x,c,need,refund
+    local function validLevel(n) return type(n)=="number" and n>=0 and n%1==0 end
+    local function wait(reason) return nil,"wait",reason end
+    local function done() return nil,"done" end
+    if not validLevel(g.shaft) or g.shaft<1 then return wait("Saved target invalid; review mine") end
+    if g.kind=="transport" then
+        if not validLevel(g.transportLevel) then return wait("Saved target invalid; review mine") end
+        if view.transportLevel>g.transportLevel then return done() end
+        if view.transportLevel~=g.transportLevel then return wait("Saved target state changed") end
+        if not hub.v3.transport then return wait("Saved target: enable transport option") end
+        c=f.transportCost(view.transportLevel)
+    elseif g.kind=="storage" then
+        if not validLevel(g.storageLevel) then return wait("Saved target invalid; review mine") end
+        if view.storageLevel>g.storageLevel then return done() end
+        if view.storageLevel~=g.storageLevel then return wait("Saved target state changed") end
+        if not hub.v3.storage then return wait("Saved target: enable storage option") end
+        c=f.storageCost(view.storageLevel)
+    elseif g.kind=="unlock" then
+        if not defs[g.shaft] or not Workers.ById[g.worker] then return wait("Saved target invalid; review mine") end
+        if sh then
+            -- An unlock plan includes the first hire. Complete it if still empty.
+            if #sh.miners>0 then return done() end
+            c=f.hireCost(g.shaft,g.worker,0); a.firstHire=true
+            x=cloneShaft(sh); x.miners[1]={t=g.worker,l=1}
+        else
+            if g.shaft~=#view.shafts+1 then return wait("Saved target state changed") end
+            if not hub.v3.unlock then return wait("Saved target: enable unlock option") end
+            c=defs[g.shaft].unlockCost+f.hireCost(g.shaft,g.worker,0)
+        end
+    elseif not sh or not sh.miners then return wait("Saved target mine missing")
+    elseif g.kind=="shaft" then
+        if not validLevel(g.fromLevel) then return wait("Saved target invalid; review mine") end
+        if sh.level>g.fromLevel then return done() end
+        if sh.level~=g.fromLevel then return wait("Saved target state changed") end
+        c=f.shaftUpgradeCost(g.shaft,sh.level)
+        x=cloneShaft(sh); x.level=x.level+1
+    elseif g.kind=="upgrade" then
+        if not validLevel(g.oldLevel) or not validLevel(g.idx) then return wait("Saved target invalid; review mine") end
+        local w=sh.miners[g.idx]
+        if not w or w.t~=g.worker then return wait("Saved target worker changed; review mine") end
+        if w.l>g.oldLevel then return done() end
+        if w.l~=g.oldLevel or not Econ.canUpgradeMiner(w) then return wait("Saved target worker changed; review mine") end
+        c=f.minerUpgradeCost(g.shaft,w)
+        x=cloneShaft(sh); x.miners[g.idx].l=w.l+1
+    elseif g.kind=="hire" then
+        if not Workers.ById[g.worker] or not validLevel(g.targetCount) or g.targetCount<1 then return wait("Saved target invalid; review mine") end
+        local count=0
+        for _,w in ipairs(sh.miners) do if w.t==g.worker then count=count+1 end end
+        if count>=g.targetCount then return done() end
+        if #sh.miners>=f.maxMiners(s) then return wait("Saved target: no free miner slot") end
+        c=(not winter and f.freeHire(s,g.shaft,g.worker)) and 0 or f.hireCost(g.shaft,g.worker,#sh.miners)
+        x=cloneShaft(sh); x.miners[#x.miners+1]={t=g.worker,l=1}
+    elseif g.kind=="batch" then
+        local p=g.package
+        if type(p)~="table" or type(p.sales)~="table" or not validLevel(p.count) or p.count<1 or not Workers.ById[p.worker] then return wait("Saved target invalid; review mine") end
+        local actual=Econ.roster(sh)
+        if actual==p.after then return done() end
+        if actual~=p.before then
+            -- Recover only a unique, exact prefix of the previously saved batch.
+            -- Do not sell a changed slot after a disconnect or external edit.
+            if type(g.initial)~="table" or type(g.initial.miners)~="table" then return wait("Saved batch roster changed; review mine") end
+            local sim=cloneShaft(g.initial); local matches={}
+            for sold=1,#p.sales do
+                local j=p.sales[sold]
+                if not validLevel(j) or not sim.miners[j] or not Econ.betterMiner(p.worker,sim.miners[j].t) then return wait("Saved batch roster changed; review mine") end
+                table.remove(sim.miners,j)
+                if Econ.roster(sim)==actual then matches[#matches+1]={sold=sold,bought=0} end
+            end
+            for bought=1,p.count do
+                sim.miners[#sim.miners+1]={t=p.worker,l=1}
+                if Econ.roster(sim)==actual then matches[#matches+1]={sold=#p.sales,bought=bought} end
+            end
+            if #matches~=1 or Econ.roster(sim)~=p.after then return wait("Saved batch roster changed; review mine") end
+            local k=matches[1]; local count=#sh.miners-(#p.sales-k.sold)
+            if count<0 or count+p.count-k.bought>f.maxMiners(s) then return wait("Saved batch capacity changed") end
+            local gross=0
+            for i=0,p.count-k.bought-1 do gross=gross+f.hireCost(g.shaft,p.worker,count+i) end
+            a.package={sales=p.sales,worker=p.worker,count=p.count,before=p.before,after=p.after,gross=gross,refund=0,net=gross}
+            a.resumeBatch={shaft=g.shaft,worker=p.worker,sales=p.sales,hires=p.count,sold=k.sold,bought=k.bought,expected=actual,final=p.after,refund=0}
+            c=gross; need=gross
+        else
+            local nextSh,check=Econ.package(f,g.shaft,sh,p.sales,p.worker,p.count,f.maxMiners(s))
+            if not check or check.after~=p.after then return wait("Saved batch capacity changed") end
+            a.package=check; x=nextSh; c=check.net; need=check.gross; refund=check.refund
+        end
+    else return wait("Saved target invalid; review mine") end
+    need=need or c
+    if type(c)~="number" or type(need)~="number" or c~=c or need~=need or c<0 or need<0 or need==math.huge or c==math.huge then
+        return wait("Saved target cost unavailable")
+    end
+    local money=winter and view.snow or view.gold
+    local gain=x and model.raw[g.shaft] and Econ.gain(model,g.shaft,x)*(conversion>0 and conversion or 1) or nil
+    if gain and (gain<=0 or gain~=gain or gain==math.huge) then gain=nil end
+    a.cost=c; a.need=need; a.refund=refund; a.gain=gain
+    a.wait=Econ.eta(math.max(0,need-money),model.current*conversion,model.stable*conversion,model.boostLeft)
+    a.payback=gain and c/gain or nil
+    a.score=a.payback and a.wait+a.payback or nil
+    return a,"ready"
+end
 -- Transaction state machine. Only one action is dispatched at a time; each roster
 -- must be acknowledged by a fresh state. Do not retry an uncertain sale.
 function Econ.markBatch(m,value)
@@ -1279,7 +1421,33 @@ local function mineStep(winter)
             else status(m,"Waiting for sale confirmation") end
             return
         end
-        local a,rate,money,real,measured,model,forecast,conversion=plan(s,winter)
+        local goal=hub.v3.mineGoals[m.id]
+        local a,rate,money,real,measured,model,forecast,conversion
+        if goal then
+            money=winter and view.snow or view.gold
+            model=Econ.model(s,winter); rate=model.stable
+            real,measured,conversion=cashRate(winter); forecast=model.current*conversion
+            local state,reason
+            a,state,reason=Econ.goalState(goal,s,winter,model,conversion)
+            if state=="done" then
+                Econ.setGoal(m,nil)
+                status(m,"Saved target purchased; selecting next")
+                return
+            elseif state~="ready" then
+                local ok,label=pcall(mineTarget,goal,winter)
+                m.planInfo={target=ok and label or "Saved target invalid; review mine",money=money,real=real,measured=measured,rate=rate,model=model,forecast=forecast,conversion=conversion}
+                status(m,reason)
+                return
+            end
+        else
+            a,rate,money,real,measured,model,forecast,conversion=plan(s,winter)
+            if a then
+                local g=Econ.captureGoal(a,s,winter)
+                if not g then status(m,"Cannot persist selected target"); return end
+                Econ.setGoal(m,g)
+                goal=g
+            end
+        end
         m.income=real
         m.planInfo={money=money,real=real,measured=measured,rate=rate,model=model,forecast=forecast,conversion=conversion}
         if not a then
@@ -1289,15 +1457,35 @@ local function mineStep(winter)
         m.planInfo={target=mineTarget(a,winter),money=money,need=a.need,missing=math.max(0,a.need-money),real=real,measured=measured,rate=rate,wait=a.wait,payback=a.payback,gain=a.gain,netCost=a.cost,score=a.score,model=model,forecast=forecast,conversion=conversion,bridge=a.bridge and mineTarget(a.bridge,winter),bridgeTime=a.bridgeTime,package=a.package,pathCount=a.pathCount,projected=a.projected,netHorizon=a.netHorizon,horizon=a.horizon,projections=a.projections}
         if hub.v3.dry then status(m,"Dry run / no mining spend"); return end
         if a.need>money then status(m,"Saving for target"); return end
-        status(m,a.bridge and "Buying to accelerate saving" or "Buying selected upgrade")
-        if a.kind=="transport" then act(m,name("upgradeTransport"))
-        elseif a.kind=="storage" then act(m,name("upgradeStorage"))
+        if Store.state~=s then status(m,"Rechecking saved target"); return end
+        if m.goalAwait then
+            if a.kind=="unlock" and a.firstHire and m.goalAwait.phase=="unlock" then m.goalAwait=nil
+            else
+                if os.clock()-m.goalAwait.at>15 then status(m,"Saved target purchase unconfirmed; review then re-enable")
+                else status(m,"Waiting for saved target confirmation") end
+                return
+            end
+        end
+        local function buy(action,...)
+            local ok,res=act(m,name(action),...)
+            if ok or (ok==false and not (res and res.ok==false and res.msg and res.msg~="Connection problem")) then
+                m.goalAwait={at=os.clock(),phase=a.kind=="unlock" and (a.firstHire and "hire" or "unlock") or a.kind}
+            end
+            return ok
+        end
+        status(m,"Buying selected upgrade")
+        if a.kind=="transport" then buy("upgradeTransport")
+        elseif a.kind=="storage" then buy("upgradeStorage")
         elseif a.kind=="unlock" then
             local f=winter and Winter.F or Formula; local defs=winter and Winter.Shafts or Shafts
-            if a.shaft~=#view.shafts+1 or not defs[a.shaft] or money<defs[a.shaft].unlockCost+f.hireCost(a.shaft,a.worker,0) then status(m,"Unlock budget changed; replanning"); return end
-            local ok=act(m,name("unlockShaft")); if ok then m.unlockPending={shaft=a.shaft,worker=a.worker,since=os.clock()} elseif ok==false then m.enabled=false; status(m,"Unlock rejected; review mines") end
+            if a.firstHire then
+                buy("hireMiner",a.shaft,a.worker)
+            else
+                if a.shaft~=#view.shafts+1 or not defs[a.shaft] or money<defs[a.shaft].unlockCost+f.hireCost(a.shaft,a.worker,0) then status(m,"Rechecking saved target"); return end
+                buy("unlockShaft")
+            end
         elseif a.kind=="shaft" then
-            if winter then act(m,name("upgradeShaft"),a.shaft) else act(m,name("upgradeShaft"),a.shaft,1) end
+            if winter then buy("upgradeShaft",a.shaft) else buy("upgradeShaft",a.shaft,1) end
         elseif a.kind=="upgrade" then
             -- Recheck the live slot before dispatch in case its occupant has changed.
             local live=Store.state
@@ -1307,9 +1495,14 @@ local function mineStep(winter)
             if not Econ.canUpgradeMiner(w) or w.t~=a.worker or w.l~=a.oldLevel then
                 status(m,"Miner changed / final tier only; replanning"); return
             end
-            act(m,name("upgradeMiner"),a.shaft,a.idx)
-        elseif a.kind=="hire" then act(m,name("hireMiner"),a.shaft,a.worker)
-        elseif a.kind=="batch" then Econ.startBatch(m,a,s,winter)
+            buy("upgradeMiner",a.shaft,a.idx)
+        elseif a.kind=="hire" then buy("hireMiner",a.shaft,a.worker)
+        elseif a.kind=="batch" then
+            if a.resumeBatch then
+                if hub.mineTransaction and hub.mineTransaction~=m and hub.mineTransaction.enabled then status(m,"Another roster change active"); return end
+                m.batchPending=a.resumeBatch; hub.mineTransaction=m; Econ.markBatch(m,true)
+                status(m,"Resuming saved batch")
+            else Econ.startBatch(m,a,s,winter) end
         else
             local sh=view.shafts[a.shaft]
             local live=Store.state; local lv=live and (winter and live.winter or not winter and live)
@@ -2759,11 +2952,28 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.18: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.19: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["Saved target purchased; selecting next"]="Сохранённая цель куплена; выбор следующей",
+        ["Saved target invalid; review mine"]="Некорректная цель; проверь шахту",
+        ["Saved target state changed"]="Состояние сохранённой цели изменилось",
+        ["Saved target: enable transport option"]="Включи улучшение транспорта",
+        ["Saved target: enable storage option"]="Включи улучшение склада",
+        ["Saved target: enable unlock option"]="Включи открытие шахт",
+        ["Saved target mine missing"]="Шахта сохранённой цели отсутствует",
+        ["Saved target worker changed; review mine"]="Работник изменился; проверь шахту",
+        ["Saved target: no free miner slot"]="Нет свободного места для шахтёра",
+        ["Saved batch roster changed; review mine"]="Состав сохранённой группы изменился; проверь шахту",
+        ["Saved batch capacity changed"]="Вместимость сохранённой группы изменилась",
+        ["Saved target cost unavailable"]="Стоимость сохранённой цели недоступна",
+        ["Cannot persist selected target"]="Не удалось сохранить цель",
+        ["Rechecking saved target"]="Проверка сохранённой цели",
+        ["Saved target purchase unconfirmed; review then re-enable"]="Покупка не подтверждена; проверь и включи снова",
+        ["Waiting for saved target confirmation"]="Ожидание подтверждения покупки",
+        ["Resuming saved batch"]="Продолжение сохранённой группы",
         ["Greg: stone S-grade farming"]="Грег: ковка камня на S",
         ["Greg: waiting for ore / stone"]="Грег: нет руды и камня",
         ["Paused for Greg S grades"]="Пауза: квест Грега на S",
@@ -3607,7 +3817,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.18  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.19  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -3639,6 +3849,7 @@ local function toggle(m,value)
     m.status=value and (m.id=="forge" and "Waiting for forge" or "Waiting...") or "Off"
     if m.id=="mine" or m.id=="wintermine" then
         m.planInfo=nil
+        if value then m.goalAwait=nil end
         if not value and hub.mineTransaction==m then hub.mineTransaction=nil end
         if value and not m.batchPending and hub.v3.mineRecovery and hub.v3.mineRecovery[m.id] then Econ.markBatch(m,false) end
     end
@@ -4085,7 +4296,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.18  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.19  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -4286,7 +4497,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.18] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.19] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
