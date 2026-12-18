@@ -1,4 +1,4 @@
--- PIXEL HUB v3.28 | Client build 2026-12-18 17:22:49
+-- PIXEL HUB v3.29 | Client build 2026-12-18 17:22:49
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -1951,6 +1951,34 @@ do
         local s=Store.state
         if not capsule then status(m,"Snow Capsule unavailable in this client"); return end
         if not s or not s.tutorialDone or not s.winter or not s.items then status(m,"Waiting for game state"); return end
+        -- Native result controls: never destroy the GUI or bypass its cleanup.
+        local hatch=pg:FindFirstChild("SnowHatch")
+        local native=pg:FindFirstChild("FrostveilEvent")
+        local function dismiss(root,name)
+            local b=root and root:FindFirstChild(name,true)
+            if not b or not b:IsA("GuiButton") or not b.Active or not visible(b) then return false end
+            if not hub.capabilities.signals then status(m,"Executor: result skip unavailable"); return true end
+            if m.skipButton==b and os.clock()-(m.skipAt or 0)<0.35 then return true end
+            m.skipButton=b; m.skipAt=os.clock()
+            local ok,err=pcall(function() firesignal(b.Activated) end)
+            status(m,ok and "Skipping capsule result" or ("Result skip failed: "..tostring(err)))
+            return true
+        end
+        if hatch and visible(hatch) then
+            if not dismiss(hatch,"Continue") then
+                if not dismiss(hatch,"Skip") then status(m,"Waiting for capsule result") end
+            end
+            return
+        end
+        if native and visible(native) then
+            local batch=native:FindFirstChild("Batch",true)
+            if batch and visible(batch) then
+                if not dismiss(batch,"Finish") then status(m,"Waiting for batch result") end
+                return
+            end
+            if not dismiss(native,"Close") then status(m,"Waiting for native capsule screen") end
+            return
+        end
         local w=s.winter
         local totalSnow=tonumber(w.snow) or 0
         local restricted=Players.LocalPlayer:GetAttribute("PaidRandom")~=true
@@ -1970,10 +1998,6 @@ do
         if not due and not Winter.active(Store.now()) then
             status(m,"Snow Capsule unavailable: event ended"); return
         end
-        -- Do not interfere with the native capsule dialog, particularly its
-        -- automatic Frostveil claim presentation.
-        local native=pg:FindFirstChild("FrostveilEvent")
-        if native and visible(native) then status(m,"Close native Snow Capsule screen"); return end
         local n=0
         if not due then
             -- Current Inventory UI reports unlimited gear slots. The native
@@ -3168,7 +3192,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.28: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.29: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -4052,7 +4076,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.28  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.29  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4541,7 +4565,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.28  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.29  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4774,7 +4798,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.28] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.29] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
