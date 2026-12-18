@@ -2205,7 +2205,7 @@ do
         if hub.forgeModeConflict(m.id) then status(m,"Other forge mode is active"); return end
         local q
         if isCodex then
-            local greg=m.assist and hub.gregGradeNeeded(s)
+            local greg=m.assist==true and hub.gregGradeNeeded(s)==true
             if codexOrder and codexOrder.greg~=greg and not nSetup then
                 codexOrder=nil; nPrepared=nil; nVerify=nil
             end
@@ -2308,13 +2308,15 @@ do
         else status(m,q.stoneFallback and "Greg: stone S-grade farming" or (isCodex and ("Codex crafting: "..Items.ById[q.codexId].name) or ("Native AUTO started / "..q.quality))) end
     end
     nativeMode=register("smithnative","Native Auto Blacksmith","Native AUTO + SELL; refill FIFO orders",0.06,smithStep,function()
-        nPrepared=nil; nVerify=nil; nSetup=nil
+        if not (codexMode and (codexMode.assist or pendingOwner()==codexMode)) then
+            nPrepared=nil; nVerify=nil; nSetup=nil
+        end
         if nativeMode and not nativeMode.enabled then
             if pendingOwner()==nativeMode then hub.nativeStop() end
         elseif pendingOwner()==nativeMode then nativePending.resumeRequested=true end
     end)
     codexMode=register("codexforge","Auto Codex Forge","Craft undiscovered gear; ignore rarity and stats",0.06,smithStep,function()
-        if pendingOwner()~=codexMode and not codexMode.assist then
+        if pendingOwner()~=codexMode and not codexMode.assist and not nativeMode.enabled then
             codexOrder=nil; nPrepared=nil; nVerify=nil; nSetup=nil
         end
         if codexMode.enabled then codexMode.gregHalted=false end
@@ -3995,7 +3997,7 @@ do
         end
         if not V.queueHold.forge and not V.queueHold.brew then V.updateSaveLabel(); return end
         -- Explicit review only: player may remove an already fulfilled head in its queue.
-        V.queueHold={}; V.queueLegacyLost=false; V.queueChanged()
+        V.queueHold={}; V.queueLegacyLost=false; hub.modules.codexforge.gregHalted=false; V.queueChanged()
         saved.Text="Review accepted. Enable desired switches manually."
     end)
     local switches=panel(st,135,3); local switchProfile="Farm"
@@ -4226,7 +4228,7 @@ connect(RS.Heartbeat,function(dt)
             local m,r=hub.modules[id],rows[id]
             if m.enabled then n=n+1 end
             if r and r.page==selected and not collapsed then
-            r.sw.Text=m.enabled and "ON" or (m.assist and "AUTO" or "OFF"); r.sw.BackgroundColor3=m.enabled and C.on or C.off
+            r.sw.Text=m.assist and "AUTO" or (m.enabled and "ON" or "OFF"); r.sw.BackgroundColor3=(m.enabled or m.assist) and C.on or C.off
             r.st.Text=m.status; r.count.Text=tostring(m.count)
             if r.detail then r.detail.Text=m.detail or "" end
             if r.tracking then
