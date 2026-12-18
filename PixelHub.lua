@@ -1,4 +1,4 @@
--- PIXEL HUB v3.17 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.18 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -96,7 +96,7 @@ local function register(id, title, description, interval, step, reset)
     return m
 end
 local function emit(m, b, inputBegan)
-    if not hub.alive or (not m.enabled and not (m.id=="codexforge" and m.cleanup) and not (m.id=="forge" and hub.smithControlsForge and hub.smithControlsForge())) or not visible(b) then return false end
+    if not hub.alive or (not m.enabled and not (m.id=="codexforge" and (m.cleanup or m.assist)) and not (m.id=="forge" and hub.smithControlsForge and hub.smithControlsForge())) or not visible(b) then return false end
     local ok, err = pcall(function()
         if inputBegan then
             firesignal(b.InputBegan, {UserInputState=Enum.UserInputState.Begin, UserInputType=Enum.UserInputType.Touch})
@@ -628,7 +628,7 @@ local actionBusy, actionSnapshot, actionTime=false,nil,-math.huge
 local function act(m,name,...)
     local owner=hub.mineTransaction
     if owner and owner~=m and owner.enabled and not hub.v3.dry then return nil end
-    if not hub.alive or (not m.enabled and not m.cleanup) or actionBusy then return nil end
+    if not hub.alive or (not m.enabled and not m.cleanup and not (m.id=="codexforge" and m.assist)) or actionBusy then return nil end
     if os.clock()-actionTime<1 then return nil end
     if Store.state==actionSnapshot then
         if os.clock()-actionTime>=8 then status(m,"Waiting for fresh server state") end
@@ -1659,6 +1659,14 @@ end)
 -- Greg's Trials: claim completed steps using the native game's progress function.
 do
     local Goals=require(cfg.Goals)
+    -- Read the actual stat from the current quest, not its localized title.
+    hub.gregGradeNeeded=function(s)
+        if not s or not s.greg or not hub.modules.greg or not hub.modules.greg.enabled then return false end
+        local step=Goals.Greg.Steps[s.greg.step]
+        if not step or step.stat~="gradeS" then return false end
+        local progress,target=Goals.gregProgress(s)
+        return type(progress)=="number" and type(target)=="number" and progress<target
+    end
     local pending=nil
     local retryAt=0
     local function gregKey(g)
@@ -1804,13 +1812,13 @@ do
     end
     -- Build a single candidate from the real codex, not inventory or rarity.
     -- The game's odds table is centered on the target's preferred ore count.
-    local function codexPlan(s)
-        if not s or type(s.materials)~="table" or not s.codex or type(s.codex.gear)~="table" or not gearPage then
+    local function codexPlan(s,greg)
+        if not s or type(s.materials)~="table" or not s.codex or not gearPage then
             return nil,"Waiting for gear codex"
         end
         local discovered,total=Codex.count(s,gearPage)
-        if discovered>=total then return nil,"Gear codex complete" end
-        local unlocked,affordable=0,0
+        if discovered>=total and not greg then return nil,"Gear codex complete" end
+        local unlocked=0
         for _,id in ipairs(gearPage.ids) do
             local d=Items.ById[id]
             if not codexSeen(s,id) and d and d.material and category[d.type] and F.MetalTier[d.material]
@@ -1831,12 +1839,24 @@ do
                     end
                     local result=ores and F.evaluate(ores)
                     if result and result.metal==d.material and result.tier==d.tier then
-                        affordable=affordable+1
-                        return {kind=d.type,quality=nil,accuracy=0,ores=ores,codexId=id},
+                        return {kind=d.type,quality=nil,accuracy=0,ores=ores,codexId=id,greg=greg==true},
                             "Codex "..discovered.."/"..total.." | "..d.name
                     end
                 end
             end
+        end
+        -- On Greg's S-grade step, every affordable codex item has priority.
+        -- If none can be crafted, use the minimum valid amount of stone.
+        if greg then
+            local n=F.MinOres
+            local recipe={stone=n}
+            local result=F.evaluate(recipe)
+            if (s.materials.stone or 0)>=n and result and result.metal=="stone"
+                and result.tier<=(s.forgeLevel or 0) and Items.ById.stone_dagger then
+                return {kind="dagger",accuracy=0,ores=recipe,codexId="stone_dagger",greg=true,stoneFallback=true},
+                    "Greg: stone S-grade farming"
+            end
+            return nil,"Greg: waiting for ore / stone"
         end
         if unlocked==0 then return nil,"Codex: upgrade forge level / unavailable gear" end
         return nil,"Codex: waiting for ore"
@@ -1857,7 +1877,11 @@ do
     local function nativeCheck(q,s)
         if not q or not s or not s.materials then return false,"Waiting for recipe / inventory" end
         if q.codexId then
-            if not gearPage.set[q.codexId] or codexSeen(s,q.codexId) then return false,"Codex target already discovered" end
+            if q.stoneFallback then
+                if not q.greg or q.codexId~="stone_dagger" then return false,"Invalid stone fallback" end
+            elseif not gearPage.set[q.codexId] or codexSeen(s,q.codexId) then
+                return false,"Codex target already discovered"
+            end
         else
             if q.quality~="Rare" and q.quality~="Epic" and q.quality~="Legendary" and q.quality~="Mythic" then
                 return false,"Native AUTO supports Rare / Epic / Legendary / Mythic"
@@ -1878,7 +1902,8 @@ do
     end
     local function nativeHalt(m,msg)
         if nativePending then Minigame.stopped=true; nativePending.stopRequested=true end
-        m.enabled=false; m.cleanup=false; status(m,msg)
+        m.enabled=false; m.cleanup=false; m.assist=false; status(m,msg)
+        if m.id=="codexforge" then m.gregHalted=true end
         if m.id=="codexforge" and nativePending and nativePending.order.codexId then
             hub.v3.queueHold.forge=true; hub.v3.queueChanged()
         end
@@ -1890,7 +1915,7 @@ do
     end
     hub.nativeCraftBusy=function()
         local owner=pendingOwner()
-        return nativePending~=nil and ((owner and (owner.enabled or owner.cleanup)) or Minigame.active or inForge()
+        return nativePending~=nil and ((owner and (owner.enabled or owner.cleanup or owner.assist)) or Minigame.active or inForge()
             or (not nativePending.resolved and os.clock()-(nativePending.lastActivity or nativePending.started)<2))
     end
     hub.nativeStop=function()
@@ -1901,13 +1926,13 @@ do
     end
     hub.smithControlsForge=function()
         local owner=pendingOwner()
-        return nativePending~=nil and owner and (owner.enabled or owner.cleanup) or false
+        return nativePending~=nil and owner and (owner.enabled or owner.cleanup or owner.assist) or false
     end
     hub.smithWantsPage=function()
         local s=Store.state
         if not s or not s.materials then return false end
         if nativePending then return false end
-        if codexMode and codexMode.enabled then
+        if codexMode and (codexMode.enabled or codexMode.assist) then
             return nSetup~=nil or (codexOrder~=nil and nativeCheck(codexOrder,s)==true)
         end
         if not nativeMode or not nativeMode.enabled then return false end
@@ -1917,7 +1942,36 @@ do
     hub.forgeModeConflict=function(id)
         local other=id=="codexforge" and nativeMode or codexMode
         local owner=pendingOwner()
-        return (other and (other.enabled or other.busy or other.cleanup)) or (owner and owner.id~=id) or false
+        if owner and owner.id~=id then return true end
+        -- Greg takes over only between manual orders. The manual switch and
+        -- FIFO are preserved; an active native order is never interrupted.
+        if id=="codexforge" and codexMode and codexMode.assist then
+            return nativeMode.busy==true
+        end
+        return (other and (other.enabled or other.busy or other.cleanup or other.assist)) or false
+    end
+    hub.syncGregForge=function(s)
+        local m=codexMode
+        if not m then return end
+        local need=not hub.v3.closing and hub.gregGradeNeeded(s)
+        if not need then m.gregHalted=false end
+        if m.gregHalted or hub.v3.queueHold.forge then need=false end
+        if need and not m.assist then
+            if nativePending and pendingOwner()~=m then return end
+            if nativeMode.busy or (nSetup and not m.enabled) then return end
+            if not nativePending and not nSetup then codexOrder=nil; nPrepared=nil; nVerify=nil end
+            m.assist=true; m.next=0
+        elseif not need and m.assist then
+            -- Let a setup dialog finish closing, but never start a new craft
+            -- once the live quest no longer needs S grades.
+            if nSetup and not nativePending then return end
+            m.assist=false
+            if pendingOwner()==m then m.cleanup=true
+            else
+                codexOrder=nil; nPrepared=nil; nVerify=nil
+                if not m.enabled then status(m,"Off") end
+            end
+        end
     end
     hub.codexCleanup=function() return nativePending~=nil and nativePending.order.codexId~=nil end
     -- v2.14: drive the native AUTO loop; inspect only its final result, then refill
@@ -1955,6 +2009,50 @@ do
         for _,g in ipairs(F.Grades) do if g.id==grade then lower=g.min*100 end end
         return {def=def,quality=qual,grade=grade,lower=lower,sold=sold==true}
     end
+    -- Sell exactly the new UID associated with this result. A pre-existing
+    -- item, equipped item or locked item is never eligible for Greg auto-sale.
+    local function gregSellResult(m,a,r,s)
+        if r.sold then return true end
+        if a.saleUID then
+            if not s.items[a.saleUID] then return true end
+            if a.saleSent then
+                if os.clock()-a.saleSent>15 then nativeHalt(m,"Greg sale unconfirmed; review inventory")
+                else status(m,"Greg: waiting for sale confirmation") end
+                return false
+            end
+        end
+        if not a.saleUID then
+            local candidates={}
+            for uid,it in pairs(s.items) do
+                if not a.before[uid] and it.id==r.def.id and it.q==r.quality
+                    and (not r.grade or it.g==r.grade) then
+                    candidates[#candidates+1]=uid
+                end
+            end
+            if #candidates~=1 then
+                if #candidates>1 or os.clock()-a.resultAt>15 then
+                    nativeHalt(m,"Greg sale uncertain; review inventory")
+                else status(m,"Greg: waiting for crafted item") end
+                return false
+            end
+            a.saleUID=candidates[1]
+        end
+        local uid=a.saleUID
+        local it=s.items[uid]
+        if not it then return true end
+        if a.before[uid] or it.lk then nativeHalt(m,"Greg sale blocked: protected item"); return false end
+        for _,worn in pairs(s.equipped or {}) do
+            if worn==uid then nativeHalt(m,"Greg sale blocked: equipped item"); return false end
+        end
+        local ok,res=act(m,"sellItem",uid)
+        if ok~=nil then
+            if ok or not (res and res.ok==false and res.msg and res.msg~="Connection problem") then
+                a.saleSent=os.clock()
+                status(m,"Greg: waiting for sale confirmation")
+            else nativeHalt(m,"Greg sale rejected; review inventory") end
+        end
+        return false
+    end
     local function nativeResolve(m,a,pop,s)
         if a.resolved then
             if os.clock()-(a.closeAt or -math.huge)>=0.25 then
@@ -1980,6 +2078,7 @@ do
                 else status(m,"Waiting for codex confirmation") end
                 return
             end
+            if q.greg and not gregSellResult(m,a,r,s) then return end
             a.resolved=true; a.matched=codexSeen(s,q.codexId); a.recorded=true
             a.resultName=r.def.name
             hub.v3.queueChanged()
@@ -2056,7 +2155,7 @@ do
             status(m,"CONTINUE not confirmed; tap manually")
             return true
         end
-        if os.clock()-(a.continueTry or 0)<0.75 then
+        if os.clock()-(a.continueTry or 0)<(a.order.greg and 0.25 or 0.75) then
             status(m,"Codex: continuing forge result"); return true
         end
         a.continueTry=os.clock()
@@ -2089,7 +2188,7 @@ do
                 local stop=Minigame.stopped and not a.resumeRequested
                 local matched=a.matched
                 nativeRelease()
-                if isCodex then status(m,m.enabled and (matched and "Codex discovery confirmed" or "Codex: retry missing item") or "Off")
+                if isCodex then status(m,(m.enabled or m.assist) and (matched and "Codex discovery confirmed" or "Codex: retry missing item") or "Off")
                 elseif stop then m.enabled=false; status(m,"Native AUTO stopped; enable to resume")
                 else status(m,matched and "Order complete / locked" or "Refilling same recipe") end
                 return
@@ -2101,13 +2200,19 @@ do
             else status(m,"Waiting for native repeat / final result") end
             return
         end
-        if not m.enabled then m.cleanup=false; return end
+        if not m.enabled and not m.assist then m.cleanup=false; return end
+        if not isCodex and codexMode.assist then status(m,"Paused for Greg S grades"); return end
         if hub.forgeModeConflict(m.id) then status(m,"Other forge mode is active"); return end
         local q
         if isCodex then
+            local greg=m.assist and hub.gregGradeNeeded(s)
+            if codexOrder and codexOrder.greg~=greg and not nSetup then
+                codexOrder=nil; nPrepared=nil; nVerify=nil
+            end
+            if not m.enabled and not greg and not nSetup then return end
             if not codexOrder then
                 local why
-                codexOrder,why=codexPlan(s)
+                codexOrder,why=codexPlan(s,greg)
                 if not codexOrder then status(m,why); return end
             end
             q=codexOrder
@@ -2139,6 +2244,10 @@ do
                 if b and emit(m,b) then nSetup.phase="closing" end
                 return
             else status(m,"Opening native AUTO settings"); return end
+        end
+        if isCodex and q.greg and not hub.gregGradeNeeded(Store.state) then
+            codexOrder=nil; nPrepared=nil; nVerify=nil
+            return
         end
         if pop or not p then status(m,"Waiting for unobstructed Forge page"); return end
         local auto=nativeAutoButton(p)
@@ -2188,6 +2297,7 @@ do
         if actionBusy or hub.v3.saving or Store.state~=s or not hub.pageReady("Forge") or modal() then status(m,"Rechecking forge state"); return end
         local safe,reason=nativeCheck(q,Store.state)
         if not safe then status(m,reason); return end
+        if q.greg and not hub.gregGradeNeeded(Store.state) then return end
         local b=byText(p,"FORGE!"); if not b then status(m,"Forge button unavailable"); return end
         local before={}; for uid in pairs(s.items) do before[uid]=true end
         nativePending={before=before,order=q,metal=result.metal,started=os.clock(),lastActivity=os.clock()}
@@ -2195,7 +2305,7 @@ do
         hub.v3.queueChanged()
         hub.v3.forgeStats.starts=hub.v3.forgeStats.starts+1
         if not emit(m,b) then nativeRelease(); nativeHalt(m,"Native craft start failed"); hub.v3.queueChanged()
-        else status(m,isCodex and ("Codex crafting: "..Items.ById[q.codexId].name) or ("Native AUTO started / "..q.quality)) end
+        else status(m,q.stoneFallback and "Greg: stone S-grade farming" or (isCodex and ("Codex crafting: "..Items.ById[q.codexId].name) or ("Native AUTO started / "..q.quality))) end
     end
     nativeMode=register("smithnative","Native Auto Blacksmith","Native AUTO + SELL; refill FIFO orders",0.06,smithStep,function()
         nPrepared=nil; nVerify=nil; nSetup=nil
@@ -2204,9 +2314,10 @@ do
         elseif pendingOwner()==nativeMode then nativePending.resumeRequested=true end
     end)
     codexMode=register("codexforge","Auto Codex Forge","Craft undiscovered gear; ignore rarity and stats",0.06,smithStep,function()
-        if pendingOwner()~=codexMode then
+        if pendingOwner()~=codexMode and not codexMode.assist then
             codexOrder=nil; nPrepared=nil; nVerify=nil; nSetup=nil
         end
+        if codexMode.enabled then codexMode.gregHalted=false end
     end)
     hub.smithAdd=function(kind,qual,acc,ores,minStat,minValue)
         if not category[kind] or not quality(qual) or type(acc)~="number" or acc~=acc or acc<0 or acc>100 then return false,"Invalid target" end
@@ -2225,7 +2336,7 @@ do
     -- Release interrupted native tracking only after explicit Settings review.
     hub.acknowledgeNative=function()
         if not nativePending then return true end
-        if nativeMode.enabled or nativeMode.busy or codexMode.enabled or codexMode.busy or codexMode.cleanup or Minigame.active or inForge() or hub.nativeCraftBusy() then return false end
+        if nativeMode.enabled or nativeMode.busy or codexMode.enabled or codexMode.busy or codexMode.cleanup or codexMode.assist or Minigame.active or inForge() or hub.nativeCraftBusy() then return false end
         if os.clock()-(nativePending.lastActivity or nativePending.started)<3 or modal() then return false end
         hub.nativeStop(); nativeRelease()
         return true
@@ -2646,11 +2757,22 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.17: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.18: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["Greg: stone S-grade farming"]="Грег: ковка камня на S",
+        ["Greg: waiting for ore / stone"]="Грег: нет руды и камня",
+        ["Paused for Greg S grades"]="Пауза: квест Грега на S",
+        ["Greg sale unconfirmed; review inventory"]="Продажа не подтверждена; проверь инвентарь",
+        ["Greg: waiting for sale confirmation"]="Грег: подтверждение продажи",
+        ["Greg sale uncertain; review inventory"]="Предмет не определён; проверь инвентарь",
+        ["Greg: waiting for crafted item"]="Грег: ожидание предмета",
+        ["Greg sale blocked: protected item"]="Продажа заблокирована: предмет защищён",
+        ["Greg sale blocked: equipped item"]="Продажа заблокирована: предмет надет",
+        ["Greg sale rejected; review inventory"]="Продажа отклонена; проверь инвентарь",
+        ["Invalid stone fallback"]="Неверный каменный рецепт",
         ["CONTINUE not confirmed; tap manually"]="CONTINUE не подтверждён; нажми вручную",
         ["CONTINUE input error"]="Ошибка нажатия CONTINUE",
         ["Codex: continuing forge result"]="Кодекс: подтверждение результата ковки",
@@ -3483,7 +3605,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.17  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.18  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -3961,7 +4083,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.17  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.18  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -4015,7 +4137,7 @@ function hub.Stop()
 end
 connect(close.Activated,hub.Stop)
 local function run(m,dt)
-    if not hub.alive or (not m.enabled and not m.cleanup and not (m.id=="forge" and hub.smithControlsForge())) or m.busy then return end
+    if not hub.alive or (not m.enabled and not m.cleanup and not m.assist and not (m.id=="forge" and hub.smithControlsForge())) or m.busy then return end
     if hub.v3.blockedQueue(m.id) then status(m,"Interrupted order: review queues in Settings"); return end
     m.maintenanceOnly=false
     local maintain=m.id=="potions" and hub.hasMaintainedPotion()
@@ -4039,7 +4161,7 @@ local function run(m,dt)
         m.enabled=false
         if m.id=="smithnative" or m.id=="codexforge" then
             hub.nativeStop()
-            if m.id=="codexforge" then m.cleanup=false; if hub.codexCleanup() then hub.v3.queueHold.forge=true; hub.v3.queueChanged() end end
+            if m.id=="codexforge" then m.cleanup=false; m.assist=false; m.gregHalted=true; if hub.codexCleanup() then hub.v3.queueHold.forge=true; hub.v3.queueChanged() end end
         end
         if m.batchPending then m.batchPending=nil; if hub.mineTransaction==m then hub.mineTransaction=nil end; Econ.markBatch(m,true) end
         hub.v3.log(m.id,err); m.status="Error: "..tostring(err); warn("[Pixel Hub] "..m.id..": "..tostring(err))
@@ -4072,9 +4194,10 @@ connect(RS.Heartbeat,function(dt)
     if Store.state and Store.state.boost then
         local t,b,active=boostState(Store.state); syncCycle(t,b,active)
     end
+    hub.syncGregForge(Store.state)
     for _,id in ipairs(order) do
         local m=hub.modules[id]
-        if id~="forge" and id~="lode" and (m.enabled or m.cleanup) and not m.busy and now>=m.next then
+        if id~="forge" and id~="lode" and (m.enabled or m.cleanup or m.assist) and not m.busy and now>=m.next then
             m.next=now+m.interval
             local generation=m.generation
             task.spawn(function() if m.generation==generation then run(m,dt) end end)
@@ -4103,7 +4226,7 @@ connect(RS.Heartbeat,function(dt)
             local m,r=hub.modules[id],rows[id]
             if m.enabled then n=n+1 end
             if r and r.page==selected and not collapsed then
-            r.sw.Text=m.enabled and "ON" or "OFF"; r.sw.BackgroundColor3=m.enabled and C.on or C.off
+            r.sw.Text=m.enabled and "ON" or (m.assist and "AUTO" or "OFF"); r.sw.BackgroundColor3=m.enabled and C.on or C.off
             r.st.Text=m.status; r.count.Text=tostring(m.count)
             if r.detail then r.detail.Text=m.detail or "" end
             if r.tracking then
@@ -4161,7 +4284,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.17] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.18] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
