@@ -453,7 +453,7 @@ local EventConfig=require(cfg.Events)
 -- v3: bounded planning and session helpers. All new spending options are opt-in.
 do
     local V={horizon=900,depth=3,transport=false,storage=false,unlock=false,dry=false,eco=false,
-        targets={},mineGoals={},switchProfiles={},eventPolicy="Gifts first",logs={},journal={},recoveryMessage={},
+        targets={},mineGoals={},switchProfiles={},eventPolicy="Gifts first",logs={},journal={},recoveryMessage={},recoveryFresh={},recoveryAfter={},
         saveMessage="Not saved",settingsVersion=1,resume=true,language="en"}
     hub.v3=V
     local Http=game:GetService("HttpService")
@@ -604,6 +604,7 @@ do
     end
     function V.clearRecovery(id,msg)
         V.queueHold[id]=nil; V.journal[id]=nil
+        V.recoveryFresh[id]=nil; V.recoveryAfter[id]=nil
         V.recoveryMessage[id]=msg
         V.queueChanged()
     end
@@ -1691,7 +1692,10 @@ hub.makeBrewJournal=function(s,id,n)
 end
 hub.recoverBrew=function(s)
     local V=hub.v3
-    if not V.queueHold.brew or V.brewInFlight or hub.modules.brew.busy or not s or not s.materials or not s.alchemy then return end
+    if not V.queueHold.brew or V.brewInFlight or hub.modules.brew.busy or not s or not s.tutorialDone or not s.materials or not s.alchemy then return end
+    if os.clock()<(V.recoveryAfter.brew or 0) or V.recoveryFresh.brew==s then
+        V.recoveryStatus("brew","Waiting for fresh server state"); return
+    end
     local q,j=hub.queue[1],V.journal.brew
     if not q then V.clearRecovery("brew","Queue empty"); return end
     if not j or not V.sameOrder(q,j.order) then V.recoveryStatus("brew","Uncertain saved order; retained. Remove its queue row to cancel."); return end
@@ -1735,6 +1739,7 @@ register("brew","Auto Brew","Brew the first queued batch",1.5,function(m)
         for i,v in ipairs(hub.queue) do if v==q then table.remove(hub.queue,i); break end end
     elseif not (res and res.ok==false and res.msg and res.msg~="Connection problem") then
         hub.v3.queueHold.brew=true
+        hub.v3.recoveryFresh.brew=s; hub.v3.recoveryAfter.brew=os.clock()+4
         status(m,"Checking interrupted brew automatically")
     end
     if not hub.v3.queueHold.brew then hub.v3.journal.brew=nil end
@@ -2124,6 +2129,7 @@ do
         else
             if nativePending and not nativePending.order.quest and not nativePending.recorded then
                 hub.v3.queueHold.forge=true
+                hub.v3.recoveryFresh.forge=Store.state; hub.v3.recoveryAfter.forge=os.clock()+4
                 hub.v3.recoveryStatus("forge","Checking interrupted forge automatically")
             else m.enabled=false end
         end
@@ -2171,6 +2177,12 @@ do
     hub.syncGregForge=function(s)
         local m=questMode
         if not m then return end
+        if nativePending and pendingOwner()==m and m.gregHalted and not m.busy and not Minigame.active and not inForge() and not modal()
+            and os.clock()-(nativePending.lastActivity or nativePending.started)>=3 then
+            -- The quest has no saved FIFO job. Preserve any uncertain gear in
+            -- inventory and release only the stale transient tracking.
+            nativeRelease()
+        end
         local need=hub.capabilities.signals and not hub.v3.closing and hub.gregForgeNeed(s) or nil
         if not need then m.gregHalted=false end
         if m.gregHalted then need=nil end
@@ -2375,7 +2387,11 @@ do
         if a.order.quest~="crafts" then return false end
         local overlay=find(Popup.root,"ForgeMinigame") or find(root(),"ForgeMinigame",true)
         if not visible(overlay) then return false end
-        local b=buttonBy(overlay,function(o) return o.Name=="Skip" and o:IsA("TextButton") and o.Text=="SKIP" end)
+        local b=buttonBy(overlay,function(o)
+            if o.Name~="Skip" or not o:IsA("TextButton") then return false end
+            if o.Text=="SKIP" then return true end
+            return textExists(o,"SKIP")
+        end)
         if not b then return false end
         if a.skipButton~=b then a.skipButton=b; a.skipTries=0; a.skipAt=-math.huge end
         if a.skipTries<5 and os.clock()-a.skipAt>=0.75 then
@@ -2567,8 +2583,11 @@ do
     -- counter. No acknowledgement action; ambiguous heads remain visible.
     hub.recoverForge=function(s)
         local V=hub.v3
-        if not V.queueHold.forge or not s or not s.items or not s.materials or nativeMode.busy or questMode.busy
+        if not V.queueHold.forge or not s or not s.tutorialDone or not s.items or not s.materials or nativeMode.busy or questMode.busy
             or Minigame.active or inForge() or nSetup or modal() then return end
+        if os.clock()<(V.recoveryAfter.forge or 0) or V.recoveryFresh.forge==s then
+            V.recoveryStatus("forge","Waiting for fresh server state"); return
+        end
         if nativePending then
             if nativePending.order.quest then return end
             if os.clock()-(nativePending.lastActivity or nativePending.started)<3 then return end
@@ -4479,7 +4498,9 @@ local function run(m,dt)
         if m.id=="smithnative" or m.id=="questforge" then
             hub.nativeStop()
             if m.id=="questforge" then m.cleanup=false; m.assist=false; m.gregHalted=true
-            elseif hub.v3.journal.forge then hub.v3.queueHold.forge=true; hub.v3.queueChanged() end
+            elseif hub.v3.journal.forge then
+                hub.v3.queueHold.forge=true; hub.v3.recoveryFresh.forge=Store.state; hub.v3.recoveryAfter.forge=os.clock()+4; hub.v3.queueChanged()
+            end
         end
         if m.batchPending then m.batchPending=nil; if hub.mineTransaction==m then hub.mineTransaction=nil end; Econ.markBatch(m,true) end
         hub.v3.log(m.id,err); m.status="Error: "..tostring(err); warn("[Pixel Hub] "..m.id..": "..tostring(err))
@@ -4495,7 +4516,7 @@ connect(RS.RenderStepped,function(dt)
     end)
 end)
 local guiNext,navNext,navBusy=0,0,false
-local recoveryNext,recoveryBusy=0,false
+local recoveryNext,recoveryBusy=os.clock()+4,false
 hub.refreshLayout(os.clock()); fitHub()
 connect(RS.Heartbeat,function(dt)
     local now=os.clock()
