@@ -1,4 +1,4 @@
--- PIXEL HUB v3.16 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.17 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -2032,8 +2032,44 @@ do
         if closeResult(m,pop) then a.closeAt=os.clock() end
         status(m,match and "Native order complete / locked" or ("Retry: "..r.def.name.." / "..r.quality..(r.grade and " / "..r.grade or "")))
     end
+    -- ForgeMinigame.showGrade attaches its FORGE GRADE panel to the
+    -- minigame's inner frame, which lives under Popup.root (ZIndex 60).
+    -- Match that panel's actual button rather than any generic popup.
+    local function codexGradeContinue(m,a)
+        local overlay=find(Popup.root,"ForgeMinigame") or find(root(),"ForgeMinigame",true)
+        if not visible(overlay) then return false end
+        local b=buttonBy(overlay,function(o)
+            if not o:IsA("TextButton") then return false end
+            local face=find(o,"Face")
+            local label=find(face,"Label")
+            local t=label and label:IsA("TextLabel") and label.Text or o.Text
+            if o.Text~="CONTINUE" and t~="CONTINUE" then return false end
+            local p=o.Parent
+            return p and textExists(p,"FORGE GRADE")
+        end)
+        if not b then return false end
+        a.lastActivity=os.clock()
+        if a.continueButton~=b then
+            a.continueButton=b; a.continueAttempts=0; a.continueTry=os.clock()
+        end
+        if (a.continueAttempts or 0)>=5 then
+            status(m,"CONTINUE not confirmed; tap manually")
+            return true
+        end
+        if os.clock()-(a.continueTry or 0)<0.75 then
+            status(m,"Codex: continuing forge result"); return true
+        end
+        a.continueTry=os.clock()
+        a.continueAttempts=(a.continueAttempts or 0)+1
+        -- UIKit.button connects the game callback to Activated. A successful
+        -- firesignal call alone is not confirmation: wait for the screen to go.
+        if emit(m,b) then status(m,"Codex: continuing forge result")
+        else status(m,"CONTINUE input error") end
+        return true
+    end
     local function smithStep(m)
         local isCodex=m.id=="codexforge"
+        if isCodex and nativePending and pendingOwner()==m and codexGradeContinue(m,nativePending) then return end
         local s=Store.state
         if not s or not s.items or not s.materials then status(m,"Waiting for inventory"); return end
         if nativePending then
@@ -2043,21 +2079,6 @@ do
             if not safe and not a.resolved then nativeHalt(m,why); return end
             if Minigame.active or inForge() then
                 a.lastActivity=os.clock()
-                if isCodex then
-                    -- Single-craft mode presents an accuracy summary before the
-                    -- FORGED! popup. CONTINUE invokes the game's own close/result
-                    -- callback and is required to clear Minigame.active.
-                    local overlay=find(root(),"ForgeMinigame",true)
-                    local b=visible(overlay) and byText(overlay,"CONTINUE")
-                    if b then
-                        if a.continueButton~=b and os.clock()-(a.continueTry or -math.huge)>=0.5 then
-                            a.continueTry=os.clock()
-                            if emit(m,b) then a.continueButton=b end
-                        end
-                        status(m,"Codex: continuing forge result")
-                        return
-                    end
-                end
                 status(m,isCodex and ("Codex crafting: "..Items.ById[a.order.codexId].name) or ("Native AUTO: "..Items.Types[a.order.kind].name.." / "..a.order.quality))
                 return
             end
@@ -2625,11 +2646,13 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.16: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.17: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["CONTINUE not confirmed; tap manually"]="CONTINUE не подтверждён; нажми вручную",
+        ["CONTINUE input error"]="Ошибка нажатия CONTINUE",
         ["Codex: continuing forge result"]="Кодекс: подтверждение результата ковки",
         ["Auto Codex Forge"]="Автоковка кодекса",
         ["Craft undiscovered gear; ignore rarity and stats"]="Кует недостающие предметы без учёта качества",
@@ -3460,7 +3483,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.16  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.17  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -3938,7 +3961,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.16  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.17  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -3999,7 +4022,7 @@ local function run(m,dt)
     local coinSell=m.id=="autosell"
     -- A visible forge round is already in progress. A stale event or replay
     -- reservation must not suppress the timing module for that existing round.
-    local liveForge=m.id=="forge" and inForge()
+    local liveForge=(m.id=="forge" and inForge()) or (m.id=="codexforge" and hub.codexCleanup())
     if not coinSell and not liveForge and hub.v3.siegeActive and hub.v3.siegeActive() and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for Frost Siege"); return end
     end
@@ -4138,7 +4161,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.16] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.17] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
