@@ -1,4 +1,4 @@
--- PIXEL HUB v3.7 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.8 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -311,8 +311,8 @@ register("boost","Mining Boost","Activate ready 2x boost",0.5,function(m)
         if os.clock()-boostLast>=5 then boostLast=os.clock(); emit(m,b) end
     else status(m,"Waiting for ready boost") end
 end)
--- 7. MOTHER LODE. One attempt per Heartbeat; no catch-up bursts.
-register("lode","Mother Lode","Independent | every frame",0,function(m)
+-- 7. MOTHER LODE. Fixed 50ms minimum tap gap; no catch-up bursts.
+register("lode","Mother Lode","Independent | 20 taps/s max",0,function(m)
     local gui=find(pg,"MotherLode")
     if not visible(gui) then m.lodeButton=nil; m.next=os.clock()+0.1; status(m,"Waiting for Mother Lode"); return end
     local ev=m.lodeEvent
@@ -337,7 +337,7 @@ register("lode","Mother Lode","Independent | every frame",0,function(m)
         m.lodeButton=b
     end
     if b and screen(b) then
-        status(m,"Hitting | every frame"); emit(m,b)
+        status(m,"Hitting | 20 taps/s max"); pacedTap(m,b)
     else status(m,"Lode button not found") end
 end)
 -- v2: load the game's existing client modules (no remote lookup or bypass).
@@ -408,7 +408,8 @@ local function positiveRate(v,fallback)
     return type(v)=="number" and v>0 and v<math.huge and v or fallback
 end
 hub.modules.boss.tapGap=positiveRate(Adventure.Boss.hitCooldown,0.15)
-hub.modules.lode.nativeRate=positiveRate(Dig.Lode.rate,8) -- server configuration, not local tap target
+hub.modules.lode.nativeRate=positiveRate(Dig.Lode.rate,8) -- native configuration
+hub.modules.lode.tapGap=0.05 -- 20 local attempts/s maximum
 -- Observe native event timestamps / HP; do not send additional remote calls.
 do
     local m=hub.modules.lode
@@ -2805,13 +2806,13 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.7: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.8: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
-        ["Independent | every frame"]="Независимо; каждый кадр",
-        ["Hitting | every frame"]="Удары каждый кадр",
+        ["Independent | 20 taps/s max"]="Независимо; до 20 нажатий/с",
+        ["Hitting | 20 taps/s max"]="Удары: до 20 нажатий/с",
         ["Event doses or continuous effects"]="По событиям или постоянный эффект",
         ["Automatic potion use"]="Автоупотребление зелий",
         ["Always"]="Всегда",
@@ -3647,7 +3648,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.7  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.8  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4304,7 +4305,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.7  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.8  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -4498,7 +4499,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.7] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.8] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
