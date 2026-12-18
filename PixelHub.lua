@@ -1,4 +1,4 @@
--- PIXEL HUB v3.21 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.22 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -2167,6 +2167,18 @@ do
         if not nativeMode or not nativeMode.enabled or hub.v3.queueHold.forge then return false end
         return nSetup~=nil or (Q.queue[1]~=nil and nativeCheck(Q.queue[1],s)==true)
     end
+    -- Greg's forge objectives take precedence over new sled race entries.
+    -- Check affordability even between crafts, when questOrder is cleared.
+    hub.questForgeWantsPage=function()
+        local s=Store.state
+        if not questMode or not questMode.assist or questMode.gregHalted or nativePending or not s then return false end
+        local mode=hub.gregForgeNeed(s)
+        if not mode then return false end
+        if nSetup and questOrder then return true end
+        local q=questOrder
+        if not q or q.quest~=mode then q=questPlan(s,mode) end
+        return q~=nil and nativeCheck(q,s)==true
+    end
     hub.smithPending=function() return nativePending~=nil end
     hub.forgeModeConflict=function(id)
         local owner=pendingOwner()
@@ -3012,6 +3024,10 @@ local function navigation()
     if m.blast.enabled and charges(Store.state)>0 then openModal("blast"); return end
     if ownedType=="blast" then closeOwned(); return end
     local raceReady=m.race.enabled and winterActive and os.clock()-lastJoin>=65 and os.clock()-lastRaceJoin>=15
+    if hub.questForgeWantsPage() then
+        if raceReady then status(m.race,"Waiting for Greg forge") end
+        openPage("Forge"); return
+    end
     if hub.smithWantsPage() and not (raceReady and hub.raceAfterSmith) then openPage("Forge"); return end
     if raceReady then
         if frostOpen(true) then
@@ -3052,11 +3068,12 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.21: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.22: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["Waiting for Greg forge"]="Ожидание ковки Грега",
         ["Checking interrupted order automatically"]="Автоматическая проверка прерванного заказа",
         ["Checking interrupted brew automatically"]="Автоматическая проверка варки",
         ["Checking interrupted forge automatically"]="Автоматическая проверка ковки",
@@ -3920,7 +3937,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.21  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.22  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4409,7 +4426,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.21  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.22  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4642,7 +4659,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.21] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.22] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
