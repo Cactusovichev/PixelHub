@@ -1,4 +1,4 @@
--- PIXEL HUB v3.11 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.12 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -443,8 +443,8 @@ local EventConfig=require(cfg.Events)
 -- v3: bounded planning and session helpers. All new spending options are opt-in.
 do
     local V={horizon=900,depth=3,transport=false,storage=false,unlock=false,dry=false,eco=false,
-        reserves={},targets={},profiles={},switchProfiles={},eventPolicy="Gifts first",logs={},history={},session={started=os.clock(),goldIn=0,goldOut=0},
-        petGoal="mining",gearGoal="DPS",saveMessage="Not saved",settingsVersion=1,resume=true,language="en"}
+        targets={},switchProfiles={},eventPolicy="Gifts first",logs={},
+        saveMessage="Not saved",settingsVersion=1,resume=true,language="en"}
     hub.v3=V
     local Http=game:GetService("HttpService")
     V.path="PixelHub_v3_"..tostring(game.PlaceId).."_"..tostring(Players.LocalPlayer.UserId)..".json"
@@ -459,22 +459,8 @@ do
         v=tonumber(v); if not v or v~=v or v==math.huge or v==-math.huge then return default end
         return math.clamp(math.floor(v),lo,hi)
     end
-    function V.reserve(id) return V.num(V.reserves[id],0,1e15,0) end
-    function V.available(s,id,forBrew)
-        local n=(s.materials or {})[id] or 0
-        local r=V.reserve(id)
-        if forBrew and hub.smithOrders then
-            local q=hub.smithOrders.queue[1]
-            r=r+(q and q.ores and q.ores[id] or 0)
-        end
-        return math.max(0,n-r)
-    end
-    function V.saleConflict(s)
-        for id in pairs(V.reserves) do
-            if V.reserve(id)>0 and s.autoSell and s.autoSell.ores and s.autoSell.ores[id] then return id end
-        end
-        local q=hub.smithOrders and hub.smithOrders.queue[1]
-        if q then for id,n in pairs(q.ores) do if n>0 and s.autoSell and s.autoSell.ores and s.autoSell.ores[id] then return id end end end
+    function V.materialCount(s,id)
+        return math.max(0,(s.materials or {})[id] or 0)
     end
     -- Stable per-account filename; v3.0 files are accepted without migration.
     -- Always persist both queues; journal in-flight jobs before spending.
@@ -512,17 +498,22 @@ do
         V.resume=data.resume~=false
         V.language=data.language=="ru" and "ru" or "en"
         if data.eventPolicy=="Gifts first" or data.eventPolicy=="Boss first" then V.eventPolicy=data.eventPolicy end
-        if type(data.petGoal)=="string" and table.find({"mining","damage","gold","drop","hp","raid"},data.petGoal) then V.petGoal=data.petGoal end
-        if type(data.gearGoal)=="string" and table.find({"DPS","Tank","Raid","Speed"},data.gearGoal) then V.gearGoal=data.gearGoal end
-        for _,k in ipairs({"reserves","targets"}) do
-            if type(data[k])=="table" then for id,n in pairs(data[k]) do
-                if type(id)=="string" and (Materials.ById[id] or Items.ById[id] or Alchemy.ById[id]) then V[k][id]=V.num(n,0,1e15,0) end
-            end end
+        if type(data.targets)=="table" then
+            for id,n in pairs(data.targets) do
+                if type(id)=="string" and Alchemy.ById[id] then V.targets[id]=V.num(n,0,100000,0) end
+            end
         end
-        if type(data.profiles)=="table" then for k,p in pairs(data.profiles) do
-            if type(k)=="string" and type(p)=="table" and type(p.gear)=="table" and type(p.pets)=="table" then V.profiles[k]=p end
-        end end
-        if type(data.switchProfiles)=="table" then V.switchProfiles=data.switchProfiles end
+        if type(data.switchProfiles)=="table" then
+            for name,p in pairs(data.switchProfiles) do
+                if type(name)=="string" and type(p)=="table" then
+                    local clean={}
+                    for id,on in pairs(p) do
+                        if id~="smith" and id~="gearsell" and id~="loadouts" and type(on)=="boolean" then clean[id]=on end
+                    end
+                    V.switchProfiles[name]=clean
+                end
+            end
+        end
         V.queueHold={}
         V.savedQueues=type(data.queues)=="table" and data.queues or (data.queuesUncertain and queueBackup and queueBackup.queues or nil)
         for _,id in ipairs({"forge","brew"}) do
@@ -542,12 +533,12 @@ do
     end
     function V.save(force)
         if V.saving then return false end
-        local switches={}; for id,m in pairs(hub.modules) do if id~="loadouts" then switches[id]=m.enabled==true end end
+        local switches={}; for id,m in pairs(hub.modules) do switches[id]=m.enabled==true end
         local data={version=1,account=V.path,horizon=V.horizon,depth=V.depth,transport=V.transport,storage=V.storage,unlock=V.unlock,eco=V.eco,dry=V.dry,resume=V.resume,language=V.language,
-            reserves=V.reserves,targets=V.targets,profiles=V.profiles,switchProfiles=V.switchProfiles,eventPolicy=V.eventPolicy,potions=hub.potions,
-            petGoal=V.petGoal,gearGoal=V.gearGoal,switches=switches,selectedRecipe=hub.selectedRecipe,batch=hub.batch,mineRecovery=V.mineRecovery or {}}
+            targets=V.targets,switchProfiles=V.switchProfiles,eventPolicy=V.eventPolicy,potions=hub.potions,
+            switches=switches,selectedRecipe=hub.selectedRecipe,batch=hub.batch,mineRecovery=V.mineRecovery or {}}
         local Q=hub.smithOrders
-        local a=Q and (Q.pending or Q.nativePending)
+        local a=Q and Q.nativePending
         data.queues={brew=hub.queue or {},forge=Q and Q.queue or {}}
         data.queueHold=V.queueHold or {}
         data.queueInFlight={brew=V.brewInFlight==true,forge=a~=nil and not a.recorded and Q.queue[1]==a.order or false}
@@ -600,17 +591,6 @@ do
         if a.statCounted then return end; a.statCounted=true
         local f=V.forgeStats; f.visible=f.visible+1; if q=="Mythic" then f.mythic=f.mythic+1 end
         for _,n in pairs(a.order.ores) do f.ore=f.ore+n end
-    end
-    function V.stats(s)
-        local ss=V.session; local g=s and s.gold
-        if type(g)~="number" then return end
-        if ss.lastGold then local d=g-ss.lastGold; if d>0 then ss.goldIn=ss.goldIn+d else ss.goldOut=ss.goldOut-d end end
-        ss.lastGold=g
-        local t=os.clock()
-        if not ss.lastSample or t-ss.lastSample>=15 then
-            ss.lastSample=t; V.history[#V.history+1]={t=t,g=g}
-            if #V.history>48 then table.remove(V.history,1) end
-        end
     end
 end
 
@@ -1488,7 +1468,7 @@ register("brew","Auto Brew","Brew the first queued batch",1.5,function(m)
     if not q then status(m,"Queue empty"); return end
     local recipe=Alchemy.ById[q.id]
     for _,need in ipairs(recipe.needs) do
-        local have=hub.v3.available(s,need[1],true)
+        local have=hub.v3.materialCount(s,need[1])
         if have<need[2]*q.n then status(m,"Need "..need[1].." "..have.."/"..need[2]*q.n); return end
     end
     status(m,"Brewing "..recipeName(q.id).." x"..q.n)
@@ -1602,7 +1582,7 @@ do
                 if p and not p.awaiting and os.clock()>=p.retryAt then pending[r.id]=nil; p=nil end
                 if p then held=true
                 elseif maintenanceDue(r,remaining) then
-                    if hub.v3.available(s,r.id,false)>=1 then
+                    if hub.v3.materialCount(s,r.id)>=1 then
                         if not due or remaining<due.remaining then due={r=r,expiry=expiry,remaining=remaining} end
                     else waiting=true end
                 end
@@ -1627,7 +1607,7 @@ do
                     if (s.buffs and s.buffs[r.id] or 0)>now then
                         if n then normal.done[r.id]=true end
                         if g then gold.done[r.id]=true end
-                    elseif hub.v3.available(s,r.id,false)>0 then
+                    elseif hub.v3.materialCount(s,r.id)>0 then
                         status(m,"Drinking "..recipeName(r.id))
                         local ok=act(m,"drinkBuff",r.id)
                         if ok~=nil then
@@ -1656,10 +1636,8 @@ end
 register("autosell","Boost Auto-Sell","Native auto-sell only while boost + potion",1.5,function(m)
     local s=Store.state; if not s or not s.autoSell then status(m,"Waiting for auto-sell state"); return end
     local now,b,active,rush=boostState(s)
-    local conflict=hub.v3.saleConflict(s)
-    local wanted=m.enabled and not conflict and (active or rush) and anyPotion(s,now)
+    local wanted=m.enabled and (active or rush) and anyPotion(s,now)
     local current=s.autoSell.on==true
-    if conflict and not m.owns then status(m,"Reserve conflict: "..conflict..(current and " / set KEEP manually" or " / auto-sell blocked")); return end
     if wanted then
         if not m.owns and current then status(m,"Already ON (manual)"); return end
         if not current then
@@ -1744,27 +1722,11 @@ do
     local R=require(cfg.Rarities)
     local Minigame=require(gameUI.ForgeMinigame)
     local Q=env.PixelForgeOrders or {queue={},done={},protected={}}
-    Q.queue=Q.queue or {}; Q.done=Q.done or {}; Q.protected=Q.protected or {}
+    Q.queue=Q.queue or {}; Q.done=Q.done or {}; Q.protected=nil
     env.PixelForgeOrders=Q; hub.smithOrders=Q
     local category={Weapons="weapon",Armor="armor",Accessories="accessory"}
     for k,list in pairs(F.Kinds) do for _,v in ipairs(list) do category[v[1]]=k end end
     local function quality(q) local d=R.QualityById[q]; return d and R.Info[d.rarity].index end
-    local function check(q,s)
-        -- Native auto-sell sells before a new UID becomes visible. Never risk an order.
-        if type(s.forge)~="table" then return false,"Waiting for native forge state" end
-        for _,sell in pairs(s.forge.sell or {}) do
-            if sell then return false,"Disable native Forge AUTO SELL first" end
-        end
-        local result,err=F.evaluate(q.ores)
-        if not result then return false,err end
-        if not result.tier or result.tier>(s.forgeLevel or 0) then return false,"Forge level too low" end
-        if category[q.kind]=="accessory" and result.tier<F.AccessoryTier then return false,"Jewelry needs Silver+" end
-        if not Items.ById[result.metal.."_"..q.kind] then return false,"Invalid item" end
-        for id,n in pairs(q.ores) do
-            if hub.v3.available(s,id,false)<n then return false,"Need unreserved "..Materials.ById[id].name.." x"..(n-hub.v3.available(s,id,false)) end
-        end
-        return true,result
-    end
     local function page()
         return hub.pageReady("Forge")
     end
@@ -1790,7 +1752,8 @@ do
         local b=buttonBy(p,function(o) return o:GetAttribute("Skin")=="close" end)
         return b and emit(m,b)
     end
-    local attempt,prepared,verify=Q.pending,nil,nil
+    -- Migrate an unfinished classic order left by an old same-session Hub.
+    if Q.pending then hub.v3.queueHold.forge=true; Q.pending=nil end
     local nativePending,nPrepared,nVerify,nSetup=Q.nativePending,nil,nil,nil
     local nativeMode
     local function nativeSellSafe(q,s)
@@ -1814,13 +1777,12 @@ do
         for _,g in ipairs(F.Grades) do if g.min*100+0.00001>=q.accuracy then possible=true end end
         if not possible then return false,"Native AUTO: accuracy above highest grade is unverifiable" end
         local safe,why=nativeSellSafe(q,s); if not safe then return false,why end
-        for id in pairs(q.ores) do if hub.v3.reserve(id)>0 then return false,"Protected ore: use classic smith for "..id end end
         local result,err=F.evaluate(q.ores); if not result then return false,err end
         if not result.tier or result.tier>(s.forgeLevel or 0) then return false,"Forge level too low" end
         if category[q.kind]=="accessory" and result.tier<F.AccessoryTier then return false,"Jewelry needs Silver+" end
         if not Items.ById[result.metal.."_"..q.kind] then return false,"Invalid item" end
         for id,n in pairs(q.ores) do
-            if hub.v3.available(s,id,false)<n then return false,"Need unreserved "..Materials.ById[id].name.." x"..(n-hub.v3.available(s,id,false)) end
+            if hub.v3.materialCount(s,id)<n then return false,"Need "..Materials.ById[id].name.." x"..(n-hub.v3.materialCount(s,id)) end
         end
         return true,result
     end
@@ -1842,157 +1804,15 @@ do
             nativePending.stopRequested=true
         end
     end
-    local function halt(m,msg)
-        m.enabled=false; status(m,msg); hub.modules.gearsell.enabled=false
-    end
     hub.smithControlsForge=function()
-        return (attempt~=nil and hub.modules.smith.enabled)
-            or (nativePending~=nil and nativeMode and nativeMode.enabled) or false
+        return (nativePending~=nil and nativeMode and nativeMode.enabled) or false
     end
     hub.smithWantsPage=function()
-        local m=hub.modules.smith; local s=Store.state
-        if not s or not s.materials then return false end
-        if nativeMode and nativeMode.enabled and not m.enabled and not attempt then
-            return nativePending~=nil or nSetup~=nil or (Q.queue[1]~=nil and nativeCheck(Q.queue[1],s)==true)
-        end
-        if not m.enabled or nativePending then return false end
-        if attempt then return true end
-        return Q.queue[1]~=nil and check(Q.queue[1],s)==true
-    end
-    hub.smithPending=function() return attempt~=nil or nativePending~=nil end
-    hub.smithModeBlocked=function(id)
-        if id=="smith" then return nativePending~=nil or (nativeMode and nativeMode.enabled) end
-        if id=="smithnative" then return attempt~=nil or hub.modules.smith.enabled end
-        return false
-    end
-    local smith=register("smith","Auto Blacksmith","FIFO orders; lock completed gear",0.20,function(m)
-        if nativePending or (nativeMode and nativeMode.enabled) then status(m,"Stop Native Blacksmith first"); return end
         local s=Store.state
-        if not s or not s.items or not s.materials then status(m,"Waiting for inventory"); return end
-        if attempt then
-            local a=attempt
-            local f=find(root(),"ForgeMinigame",true)
-            if visible(f) then
-                for _,d in ipairs(f:GetDescendants()) do
-                    if d:IsA("TextLabel") then
-                        local v=d.Text:match("^ACCURACY%s+([%d%.]+)%%")
-                        if v then a.accuracy=tonumber(v) end
-                    end
-                end
-                local b=byText(f,"CONTINUE")
-                if b and a.accuracy and not a.continued then
-                    a.continued=emit(m,b); if a.continued then a.continuedAt=os.clock() end
-                end
-                status(m,a.accuracy and ("Accuracy: "..a.accuracy.."%") or "Forging order...")
-                return
-            end
-            local pop=modal()
-            if pop and not textExists(pop,"FORGED!") then status(m,"Waiting for other dialog"); return end
-            if Minigame.active then return end
-            if not pop and a.continuedAt and os.clock()-a.continuedAt<2 then return end
-            local candidates={}
-            for uid,it in pairs(s.items) do
-                local def=Items.ById[it.id]
-                if not a.before[uid] and def and def.material==a.metal and category[def.type]==category[a.order.kind] then
-                    candidates[#candidates+1]={uid=uid,it=it,def=def}
-                end
-            end
-            if #candidates==0 then
-                if os.clock()-a.started>120 then halt(m,"Unconfirmed craft; review inventory") else status(m,"Waiting for craft result") end
-                return
-            end
-            if #candidates~=1 then halt(m,"Ambiguous new gear; review manually"); return end
-            local c=candidates[1]; local q=a.order
-            hub.v3.forgeResult(a,c.it.q)
-            local qi=quality(c.it.q); local want=quality(q.quality)
-            if not qi or not want or not a.accuracy then halt(m,"Unknown quality/accuracy; review manually"); return end
-            local gradeMin
-            for _,g in ipairs(F.Grades) do if q.accuracy>=g.min*100-0.00001 then gradeMin=g.min; break end end
-            local actualGrade
-            for _,g in ipairs(F.Grades) do if c.it.g==g.id then actualGrade=g.min; break end end
-            if gradeMin and gradeMin>0 and actualGrade==nil then halt(m,"Unknown forge grade; review manually"); return end
-            local match=c.def.type==q.kind and qi>=want and a.accuracy>=q.accuracy
-                and (not gradeMin or gradeMin==0 or actualGrade>=gradeMin) and hub.v3.matches(q,c.it)
-            if match then
-                Q.protected[c.uid]=true -- before any request; sale never wins the race
-                if not c.it.lk then
-                    if a.lockSent then
-                        if os.clock()-a.lockSent>12 then halt(m,"Lock unconfirmed; gear protected") end
-                        return
-                    end
-                    local ok=act(m,"lockItem",c.uid)
-                    if ok~=nil then a.lockSent=os.clock(); if not ok then halt(m,"Lock failed; gear protected") end end
-                    status(m,"Locking completed order"); return
-                end
-                if not a.recorded then
-                    table.insert(Q.done,{name=c.def.name,quality=c.it.q,accuracy=a.accuracy,uid=c.uid})
-                    if Q.queue[1]==q then table.remove(Q.queue,1) end
-                    a.recorded=true
-                    hub.v3.queueChanged()
-                end
-            end
-            if pop then closeResult(m,pop); status(m,"Closing forge result"); return end
-            attempt=nil; Q.pending=nil; prepared=nil; verify=nil; hub.raceAfterSmith=true; hub.v3.queueChanged()
-            status(m,match and "Order complete / locked" or "Retrying order")
-            return
-        end
-        local q=Q.queue[1]
-        if not q then status(m,"Queue empty"); return end
-        local good,result=check(q,s)
-        if not good then status(m,result); return end
-        if inRace() or inForge() or Minigame.active or modal() then status(m,"Waiting for free interface"); return end
-        local p=page(); if not p then status(m,"Waiting for unobstructed Forge page"); return end
-        local kind=category[q.kind]; local title=kind=="accessory" and "JEWELRY" or kind:upper()
-        local cat=buttonBy(p,function(o) return o:IsA("TextButton") and textExists(o,title) and o.Parent==p end)
-        if not cat then status(m,"Category button unavailable"); return end
-        local stroke=cat:FindFirstChildOfClass("UIStroke")
-        if prepared~=q or (stroke and stroke.Color~=require(cfg.Theme).Colors.Gold) then
-            if emit(m,cat) then prepared=q; verify=nil end
-            return
-        end
-        -- Read actual GUI counts; confirm each action before another.
-        if verify then
-            local _,n=oreRow(p,verify.id)
-            if n==verify.expected then verify=nil
-            elseif os.clock()-verify.at>3 then halt(m,"Ore count did not update; check crucible") end
-            return
-        end
-        local sum=0; local rows={}
-        for _,id in ipairs(F.OreOrder) do
-            local r,n=oreRow(p,id); local want=q.ores[id] or 0
-            if not r then if want>0 then status(m,"Ore row not loaded: "..id); return end
-            else sum=sum+n; rows[#rows+1]={id=id,r=r,n=n,want=want} end
-        end
-        for _,direction in ipairs({-1,1}) do
-            for _,a in ipairs(rows) do
-                local diff=a.want-a.n
-                if diff*direction>0 then
-                    local step=math.abs(diff)>=10 and 10 or 1
-                    local delta=direction*step
-                    local t=delta==10 and "+10" or delta==-10 and "-10" or delta==1 and "+" or "-"
-                    local b=byText(a.r,t)
-                    if b and emit(m,b) then verify={id=a.id,expected=a.n+delta,at=os.clock()} end
-                    status(m,"Crucible: "..Materials.ById[a.id].name.." "..a.n.."/"..a.want); return
-                end
-            end
-        end
-        if not textExists(p,("CRUCIBLE  %d ORES"):format(sum)) or sum~=result.n then status(m,"Verifying crucible total"); return end
-        -- Native AUTO repeats by quality only and can silently consume the next order's ores.
-        local nativeAuto=buttonBy(p,function(o) return o:IsA("TextButton") and o.Text:match("^AUTO:%s*")~=nil end)
-        if nativeAuto then status(m,"Set native Forge AUTO to OFF first"); return end
-        local b=byText(p,"FORGE!"); if not b then status(m,"Forge button unavailable"); return end
-        if actionBusy or hub.v3.saving then status(m,"Waiting for active request"); return end
-        if Store.state~=s or not hub.pageReady("Forge") or modal() then
-            status(m,"Rechecking forge state"); return
-        end
-        local safe,reason=check(q,Store.state)
-        if not safe then status(m,reason); return end
-        local before={}; for uid in pairs(s.items) do before[uid]=true end
-        attempt={before=before,order=q,metal=result.metal,started=os.clock()}; Q.pending=attempt
-        hub.v3.queueChanged()
-        hub.v3.forgeStats.starts=hub.v3.forgeStats.starts+1
-        if not emit(m,b) then attempt=nil; Q.pending=nil; halt(m,"Craft start failed"); hub.v3.queueChanged() else status(m,"Craft started") end
-    end)
+        if not s or not s.materials or not nativeMode or not nativeMode.enabled then return false end
+        return nativePending~=nil or nSetup~=nil or (Q.queue[1]~=nil and nativeCheck(Q.queue[1],s)==true)
+    end
+    hub.smithPending=function() return nativePending~=nil end
     -- v2.14: drive the native AUTO loop; inspect only its final result, then refill
     -- the same FIFO order if its item type/grade is wrong. Never modify SELL toggles.
     local function nativeAutoButton(p)
@@ -2062,7 +1882,6 @@ do
                 else status(m,"Waiting for native gear in inventory") end
                 return
             end
-            for _,c in ipairs(candidates) do Q.protected[c.uid]=true end
             if #candidates~=1 then nativeHalt(m,"Ambiguous new gear; protected for review"); return end
             local c=candidates[1]
             if not hub.v3.matches(q,c.it) then
@@ -2093,7 +1912,6 @@ do
     nativeMode=register("smithnative","Native Auto Blacksmith","Native AUTO + SELL; refill FIFO orders",0.06,function(m)
         local s=Store.state
         if not s or not s.items or not s.materials then status(m,"Waiting for inventory"); return end
-        if attempt or hub.modules.smith.enabled then status(m,"Stop Auto Blacksmith first"); return end
         if nativePending then
             local a=nativePending
             local safe,why=nativeSellSafe(a.order,s)
@@ -2207,21 +2025,6 @@ do
         if nativeMode and not nativeMode.enabled then hub.nativeStop()
         elseif nativePending then nativePending.resumeRequested=true end
     end)
-    register("gearsell","Sell below Mythic","Only unlocked, unequipped crafted gear",2,function(m)
-        local s=Store.state
-        if not s or not s.items then return end
-        if attempt or nativePending or Minigame.active or inForge() or modal() then status(m,"Waiting for forge / lock"); return end
-        local worn={}; for _,uid in pairs(s.equipped or {}) do worn[uid]=true end
-        for uid,it in pairs(s.items) do
-            local def=Items.ById[it.id]; local qi=quality(it.q)
-            if def and category[def.type] and qi and qi<6 and not it.lk and not worn[uid] and not Q.protected[uid] then
-                local ok=act(m,"sellItem",uid)
-                if ok==false then m.enabled=false; status(m,"Sale rejected; check inventory") elseif ok then status(m,"Sold "..def.name) end
-                return
-            end
-        end
-        status(m,"No unprotected low-quality gear")
-    end)
     hub.smithAdd=function(kind,qual,acc,ores,minStat,minValue)
         if not category[kind] or not quality(qual) or type(acc)~="number" or acc~=acc or acc<0 or acc>100 then return false,"Invalid target" end
         local recipe={}
@@ -2236,26 +2039,17 @@ do
         if #Q.queue>=100 then return false,"Queue limit: 100 orders" end
         table.insert(Q.queue,{kind=kind,quality=qual,accuracy=acc,ores=recipe,minStat=minStat,minValue=minValue}); hub.v3.queueChanged(); return true,"Added "..Items.Types[kind].name
     end
-    hub.smithAbandon=function()
-        if hub.modules.smith.enabled or nativeMode.enabled or Minigame.active or inForge() then return false end
-        local a=attempt or nativePending
-        if not a then return false end
-        -- Do not abandon during the native scheduled 0.5s inter-craft gap.
-        if nativePending and not modal() and os.clock()-(a.lastActivity or a.started)<3 then return false end
-        local s=Store.state; if not s or not s.items then return false end
-        for uid,it in pairs(s.items) do if not a.before[uid] then Q.protected[uid]=true end end
-        if nativePending then
-            hub.nativeStop(); nativeRelease(); status(nativeMode,"Abandoned tracking; new gear protected")
-        else
-            attempt=nil; Q.pending=nil; prepared=nil; verify=nil
-            status(hub.modules.smith,"Abandoned tracking; new gear protected")
-        end
-        hub.v3.queueChanged()
+    -- Release interrupted native tracking only after explicit Settings review.
+    hub.acknowledgeNative=function()
+        if not nativePending then return true end
+        if nativeMode.enabled or nativeMode.busy or Minigame.active or inForge() or hub.nativeCraftBusy() then return false end
+        if os.clock()-(nativePending.lastActivity or nativePending.started)<3 or modal() then return false end
+        hub.nativeStop(); nativeRelease()
         return true
     end
     hub.smithRemove=function(i)
-        if (attempt or nativePending or nSetup) and i==1 then return false end
-        table.remove(Q.queue,i); prepared=nil; verify=nil; nPrepared=nil; nVerify=nil; hub.v3.queueChanged(); return true
+        if (nativePending or nSetup) and i==1 then return false end
+        table.remove(Q.queue,i); nPrepared=nil; nVerify=nil; hub.v3.queueChanged(); return true
     end
 end
 
@@ -2507,96 +2301,12 @@ do
     hub.raidReplayPending=function() return repeatRaid.enabled and replay~=nil and os.clock()-replay.ended<=90 end
 end
 
--- v3 advisory tools, explicit user-triggered loadout changes, bounded logs.
+-- Shared native-order validation, alchemy stock planner and passive raid tracking.
 do
     local V=hub.v3
-    local Pet=require(cfg.Pets)
     local F=require(cfg.Forging)
-    local Codex=require(shared.Codex)
-    local Siege=require(cfg.Siege)
-    V.Pet,V.F,V.Codex,V.Siege=Pet,F,Codex,Siege
+    V.F=F
     function V.dps(h) return h.atk*h.atkSpeed*(1+h.crit*(h.critDmg-1)) end
-    function V.gearScore(s,goal)
-        local h=Formula.heroStats(s)
-        if goal=="Speed" then return h.speed,h end
-        if goal=="Tank" then return h.hp+2*h.def,h end
-        if goal=="Raid" then return h.power,h end
-        return V.dps(h),h
-    end
-    function V.petPlan(s,goal)
-        if not s or not s.pets or not s.pets.owned then return {},nil end
-        local list={}; local temp=copy(s); temp.pets=copy(s.pets)
-        for id,n in pairs(s.pets.owned) do
-            if n>0 and Pet.ById[id] then
-                temp.pets.equipped={id}; local b=Pet.bonus(temp)
-                local v=goal=="raid" and (b.damage-1)+.6*(b.hp-1) or (b[goal] or 1)-1
-                list[#list+1]={id=id,score=v,name=Pet.ById[id].name,stars=Pet.stars(s,id),trait=Pet.traitOf(s,id),bonus=b}
-            end
-        end
-        table.sort(list,function(a,b) if a.score==b.score then return a.id<b.id end return a.score>b.score end)
-        local ids={}; for i=1,math.min(Pet.slots(s),#list) do ids[i]=list[i].id end
-        temp.pets.equipped=ids; return ids,Pet.bonus(temp),list
-    end
-    function V.gearPlan(s,goal)
-        if not s or not s.items or not s.equipped then return nil end
-        local slots={"Weapon","Helmet","Chestplate","Gloves","Pants","Boots","Shield","Amulet","Ring1","Ring2"}
-        local t=copy(s); t.equipped=copy(s.equipped)
-        local old=V.gearScore(t,goal)
-        for _=1,2 do
-            for _,slot in ipairs(slots) do
-                local want=(slot=="Ring1" or slot=="Ring2") and "Ring" or slot
-                local keep=t.equipped[slot]; local best=V.gearScore(t,goal)
-                local used={}; for k,uid in pairs(t.equipped) do if k~=slot then used[uid]=true end end
-                for uid,it in pairs(s.items) do
-                    local d=Items.ById[it.id]
-                    if d and d.slot==want and not used[uid] then
-                        t.equipped[slot]=uid; local sc=V.gearScore(t,goal)
-                        if sc>best then best=sc; keep=uid end
-                    end
-                end
-                t.equipped[slot]=keep
-            end
-        end
-        local score,h=V.gearScore(t,goal); return t.equipped,score,old,h
-    end
-    -- One explicit apply button starts a finite state-verified queue. No auto equip on startup.
-    register("loadouts","Apply loadout","Explicit pet / gear plan",1.1,function(m)
-        local s=Store.state; local q=V.apply
-        if not q then m.enabled=false; status(m,"Off"); return end
-        if not s or modal() then status(m,"Waiting for free interface"); return end
-        if q.wait then
-            local w=q.wait; local confirmed=false
-            if w.kind=="pet" then
-                local found=false; for _,id in ipairs(s.pets.equipped or {}) do if id==w.id then found=true end end
-                confirmed=found==w.wanted
-            else confirmed=s.equipped[w.slot]==w.id end
-            if confirmed then q.wait=nil
-            elseif os.clock()-w.at>8 then m.enabled=false; V.apply=nil; status(m,"Loadout confirmation timeout"); V.log("Loadout","State did not confirm"); return
-            else return end
-        end
-        local id,slot,wanted
-        if q.kind=="pet" then
-            if not s.pets or not s.pets.equipped then m.enabled=false; return end
-            local desired={}; for _,v in ipairs(q.ids) do desired[v]=true end
-            local equipped={}; for _,v in ipairs(s.pets.equipped) do equipped[v]=true; if not desired[v] and not id then id=v; wanted=false end end
-            if not id then for _,v in ipairs(q.ids) do if not equipped[v] then id=v; wanted=true; break end end end
-            if id and wanted and (s.pets.owned[id] or 0)<=0 then m.enabled=false; V.apply=nil; status(m,"Pet no longer owned"); return end
-        else
-            for k,v in pairs(q.ids) do if s.equipped[k]~=v then slot=k; id=v; break end end
-            if id then
-                if not s.items[id] then m.enabled=false; V.apply=nil; status(m,"Gear no longer owned"); return end
-                -- If a ring is already in its other slot, leave it in place rather than repeatedly swap.
-                for k,v in pairs(s.equipped) do if k~=slot and v==id then m.enabled=false; V.apply=nil; status(m,"Conflicting gear slot; equip manually"); return end end
-            end
-        end
-        if not id then m.enabled=false; V.apply=nil; status(m,"Loadout applied"); return end
-        if hub.v3.dry then m.enabled=false; V.apply=nil; status(m,"Dry run: no equipment changes"); return end
-        local ok
-        if q.kind=="pet" then ok=act(m,"equipPet",id) else ok=act(m,"equip",id,slot) end
-        if ok then q.wait={kind=q.kind,id=id,slot=slot,wanted=wanted,at=os.clock()}
-        elseif ok==false then m.enabled=false; V.apply=nil end
-        status(m,ok==false and "Loadout rejected" or "Applying "..tostring(id))
-    end,function() if not hub.modules.loadouts.enabled then V.apply=nil end end)
     function V.itemStats(it)
         local def=it and Items.ById[it.id]; if not def then return nil end
         local m=Formula.itemMult(it); local out={}
@@ -2608,37 +2318,6 @@ do
         if not q.minStat or not q.minValue then return true end
         local stats=V.itemStats(it)
         return stats and (stats[q.minStat] or 0)>=q.minValue
-    end
-    function V.preview(kind,quality,accuracy,ores)
-        local r,err=F.evaluate(ores); if not r then return nil,err end
-        local grade=F.Grades[#F.Grades]; for _,g in ipairs(F.Grades) do if accuracy>=g.min*100 then grade=g; break end end
-        local it={id=r.metal.."_"..kind,q=quality,b=grade.bonus,m=r.mult,t=r.traits}
-        local stats,d=V.itemStats(it); if not stats then return nil,"Invalid target" end
-        local cost=0; for id,n in pairs(ores) do cost=cost+n*(Materials.ById[id] and Materials.ById[id].value or 0) end
-        return {stats=stats,def=d,grade=grade.id,cost=cost,metal=r.metal,mult=r.mult}
-    end
-    -- Find lower-resource-cost alternatives, preserving metal and minimum requested stat.
-    -- Bounded local substitutions; proposals only, never silently change recipes.
-    function V.alternate(kind,quality,acc,ores,s,minStat,minValue)
-        local original,why=V.preview(kind,quality,acc,ores); if not original then return nil,why end
-        local best,bestCost=nil,math.huge
-        local function candidate(x)
-            local p=V.preview(kind,quality,acc,x)
-            if not p or p.metal~=original.metal or p.mult<original.mult*.95 or (minStat and (p.stats[minStat] or 0)<minValue) then return end
-            for id,n in pairs(x) do if V.available(s,id,false)<n then return end end
-            if p.cost<bestCost then best,bestCost=x,p.cost end
-        end
-        candidate(copy(ores))
-        for from,n in pairs(ores) do
-            for _,to in ipairs(F.OreOrder) do
-                if to~=from then
-                    for _,q in ipairs({1,5,10,math.floor(n/2),n}) do
-                        if q>0 and q<=n then local x=copy(ores); x[from]=n-q; if x[from]==0 then x[from]=nil end; x[to]=(x[to] or 0)+q; candidate(x) end
-                    end
-                end
-            end
-        end
-        return best,best and V.preview(kind,quality,acc,best) or "No affordable one-material substitute"
     end
     function V.alchemyStock(s,rid)
         local n=(s.materials or {})[rid] or 0
@@ -2655,7 +2334,7 @@ do
             if missing>0 then
                 for i=#Alchemy.Batches,1,-1 do
                     local n=Alchemy.Batches[i]; local ok=n<=missing
-                    for _,need in ipairs(r.needs) do if V.available(s,need[1],true)<need[2]*n then ok=false end end
+                    for _,need in ipairs(r.needs) do if V.materialCount(s,need[1])<need[2]*n then ok=false end end
                     if ok then hub.queue[#hub.queue+1]={id=r.id,n=n}; V.queueChanged(); status(m,"Queued "..r.id.." x"..n); return end
                 end
             end
@@ -2682,7 +2361,7 @@ do
             end
         elseif p.t=="end" then a.time=now-a.start; a.won=p.won==true; a.floors[a.floor]=now-a.floorStart; R.history[#R.history+1]=a; if #R.history>12 then table.remove(R.history,1) end; R.active=nil end
     end) end
-    -- Passive Frost Siege advisor based on the game's live tick packets; no placement automation.
+    -- Only the activity guard is retained for the scheduler.
     V.siege={}
     local siegeRemote=find(find(RSStorage,"Remotes"),"Siege")
     if siegeRemote then connect(siegeRemote.OnClientEvent,function(p)
@@ -2690,61 +2369,6 @@ do
         if p.t=="tick" then V.siege.packet=p; V.siege.lastTick=os.clock() elseif p.t=="end" then V.siege.packet=nil; V.siege.lastWave=p.wave elseif p.t=="lobby" and not p.party then V.siege.packet=nil end
     end) end
     function V.siegeActive() return V.siege.packet~=nil and os.clock()-(V.siege.lastTick or 0)<12 end
-    function V.siegeAdvice(s)
-        local p=V.siegeActive() and V.siege.packet; if not p then return Siege.Enabled and "Join Frost Siege to analyze" or "Frost Siege config disabled; waiting for event" end
-        local me=Players.LocalPlayer.UserId; local frost=(p.frost or {})[tostring(me)] or (p.frost or {})[me] or 0
-        local best,score,price=nil,0,0; local dps=0
-        for _,t in pairs(p.towers or {}) do
-            local u=Siege.unit(t.p,t.l); local dm=tonumber(t.dm) or 0
-            dps=dps+dm/math.max(.1,u.cd)
-            if tostring(t.o)==tostring(me) and t.l and t.l<Siege.MaxLevel then
-                local c=Siege.LevelCost(t.l); local gain=dm/math.max(.1,u.cd)*Siege.LevelDamage/(1+Siege.LevelDamage*(t.l-1))
-                if c<=frost and gain/c>score then best=t; score=gain/c; price=c end
-            end
-        end
-        local msg="Wave "..tostring(p.wave).." | Lives "..tostring(p.lives).." | Frost "..fmt(frost).."\nNominal tower DPS "..fmt(dps).." (single-target est.)"
-        if best then msg=msg.."\nUpgrade: "..tostring(Pet.ById[best.p] and Pet.ById[best.p].name or best.p).." L"..best.l.." ("..price.." frost)" end
-        local bestCard,cardScore
-        for _,id in ipairs(p.cards or {}) do local c=Siege.CardById[id]; if c then
-            local v=(c.dmg or 0)-(c.hp or 0)-(c.speed or 0)+ (c.lives or 0)*(p.lives and p.lives<6 and .4 or .06)+(c.frost or 0)*.35+(c.cash or 0)/1000+(c.ginger or 0)*.2
-            if not cardScore or v>cardScore then bestCard=c; cardScore=v end
-        end end
-        if bestCard then msg=msg.."\nCard: "..bestCard.name end
-        local pick,eff=nil,0
-        local team=s.siege and s.siege.team or {}
-        for _,id in ipairs(team) do
-            local d=Pet.ById[id]; local count=0
-            for _,t in pairs(p.towers or {}) do if t.p==id and tostring(t.o)==tostring(me) then count=count+1 end end
-            if d then
-                local c=Siege.PlaceCost[d.rarity]; local u=Siege.unit(id,1)
-                local v=(Siege.RarityDamage[d.rarity] or 0)*(1+Siege.StarDamage*(math.max(1,Pet.stars(s,id))-1))*u.mult/u.cd
-                if c and c<=frost and count<(Siege.PlaceLimit[d.rarity] or 1) and v/c>eff then pick=id; eff=v/c end
-            end
-        end
-        if pick then
-            local u=Siege.unit(pick,1); local bx,by,bc=nil,nil,-1
-            local samples={}; for i=1,#Siege.Path-1 do local a,b=Siege.Path[i],Siege.Path[i+1]; local len=math.sqrt((b[1]-a[1])^2+(b[2]-a[2])^2); for k=0,math.ceil(len/24) do local t=k/math.max(1,math.ceil(len/24)); samples[#samples+1]={a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t} end end
-            local edge=Siege.Edge or 24; local range=u.r or Siege.Range
-            for x=edge,1024-edge,32 do for y=edge,576-edge,32 do
-                if Siege.pathDist(x,y)>=Siege.PathClear then
-                    local legal=true; for _,tower in pairs(p.towers or {}) do if (tower.x-x)^2+(tower.y-y)^2<(Siege.TowerGap or 50)^2 then legal=false; break end end
-                    if legal then local c=0; for _,v in ipairs(samples) do if (x-v[1])^2+(y-v[2])^2<=range^2 then c=c+1 end end
-                        if c>bc then bx,by,bc=x,y,c end
-                    end
-                end
-            end end
-            if bx then msg=msg.."\nPlace "..Pet.ById[pick].name.." near "..math.floor(bx/1024*100).."%, "..math.floor(by/576*100).."% of map (coverage est.)" end
-        end
-        return msg
-    end
-    function V.codexAdvice(s)
-        local rows={}; for _,p in ipairs(Codex.Pages) do
-            local n,total=Codex.count(s,p); local remaining={}; local seen=s.codex and s.codex[p.id] or {}
-            for _,id in ipairs(p.ids) do if not seen[id] and #remaining<3 then remaining[#remaining+1]=Items.ById[id] and Items.ById[id].name or id end end
-            local goal="Complete"; for _,m in ipairs(Codex.Milestones) do if n<math.ceil(total*m.at) then goal="Next +"..(math.ceil(total*m.at)-n).." discoveries"; break end end
-            rows[#rows+1]=p.name.." "..n.."/"..total.." | +"..string.format("%.1f",Codex.pageBonus(s,p)*100).."% "..p.label.."\n"..goal.."; missing: "..table.concat(remaining,", ")
-        end; return table.concat(rows,"\n\n")
-    end
 end
 
 local function navigation()
@@ -2765,7 +2389,7 @@ local function navigation()
         status(m.boss,"Boss ended | waiting for next spawn")
         if closeOwned() then return end
     end
-    if hub.nativeCraftBusy() or (hub.smithPending() and m.smith.enabled) then return end
+    if hub.nativeCraftBusy() then return end
     -- Resolve the final animation even if the user disabled Blast Master mid-blast.
     local busyBlast=hub.blastInFlight()
     if not busyBlast and hub.finishBlast() then return end
@@ -2814,7 +2438,7 @@ local function navigation()
     -- State-based modules run in the background; no navigation for them.
 end
 
--- GUI: eight compact tabs, foldouts and session dashboard.
+-- GUI: six compact tabs, no home dashboard or tools.
 -- Restore once, before GUI creation and before any module is enabled.
 do
     local V=hub.v3
@@ -2835,15 +2459,18 @@ do
         end
     end
     function V.blockedQueue(id)
-        return (V.queueHold.forge and (id=="smith" or id=="smithnative" or id=="gearsell"))
+        return (V.queueHold.forge and (id=="smithnative"))
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.11: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.12: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["Custom forge order"]="Свой заказ ковки",
+        ["Stop forge / brew before review"]="Останови ковку и варку перед проверкой",
+        ["Finish active forge result before review"]="Закрой результат ковки перед проверкой",
         ["Independent | 20 taps/s max"]="Независимо; до 20 нажатий/с",
         ["Hitting | 20 taps/s max"]="Удары: до 20 нажатий/с",
         ["Event doses or continuous effects"]="По событиям или постоянный эффект",
@@ -2871,7 +2498,6 @@ do
         ["Batches reserve all hires before selling. Refunds reduce net cost, not the safety budget. Dry run pauses batch spending."]="Бюджет найма резервируется до продажи. Возврат снижает чистую цену. Тест не тратит ресурсы.",
         ["Does not slow down forge timing, boss taps or raid reactions. Smaller beam and slower GUI refresh."]="Не замедляет ковку, босса и рейды. Меньше расчётов и обновлений GUI.",
         ["Uses current inventory, approximate item formulas. No ore spent during preview."]="Подбор по запасам и приближённым формулам. Без расхода руды.",
-        ["Hub spending respects reserve. For reserved ores, select classic smith."]="Расходы учитывают резерв. Для защищённой руды выбери обычного кузнеца.",
         ["Native AUTO: accuracy above highest grade is unverifiable"]="Игровая AUTO не подтверждает точность выше высшего ранга",
         ["Native AUTO supports Rare / Epic / Legendary / Mythic"]="Игровая AUTO: редкое / эпик / легенда / мифик",
         ["Native stagger combo; ordinary attacks are automatic"]="Комбо; обычные атаки автоматические",
@@ -2882,7 +2508,6 @@ do
         ["Uses heroStats, crit cap and equipped bonuses."]="Учитывает статы героя, лимит крита и бонусы.",
         ["Brew reply uncertain; review queue in Settings"]="Варка не подтверждена; проверь очередь",
         ["Frost Siege config disabled; waiting for event"]="Морозная осада неактивна; ожидание",
-        ["Stop other smith / recover pending order first"]="Останови другого кузнеца / восстанови заказ",
         ["Batch roster planning; final-tier levels only"]="Групповая замена; уровни только топ-шахтёров",
         ["Choose a goal, then preview your owned pets."]="Выбери цель и рассчитай набор питомцев.",
         ["Finish active work / restore auto-sell first"]="Закончи задачи и восстанови автопродажу",
@@ -2893,13 +2518,9 @@ do
         ["Native auto-sell only while boost + potion"]="Продажа только при бусте и зелье",
         ["Uncertain restore; check auto-sell in game"]="Восстановление не подтверждено",
         ["Target was auto-sold; review SELL settings"]="Цель продана; проверь SELL",
-        ["Stop forge / brew before changing reserve"]="Останови ковку и варку перед изменением резерва",
         ["Uncertain auto-sell result; check in game"]="Автопродажа не подтверждена; проверь",
         ["Stock targets met / waiting for materials"]="Запас достигнут или нет материалов",
         ["Unknown quality/accuracy; review manually"]="Неизвестное качество / точность; проверь",
-        ["Recovery: turn both Blacksmith modes off"]="Восстановление: выключи кузнецов",
-        ["Profile contains conflicting smith modes"]="В профиле конфликт режимов кузнеца",
-        ["All modules idle. Select a tab to begin."]="Все модули выключены. Выбери вкладку.",
         ["Selected potions handled / none selected"]="Зелья использованы или не выбраны",
         ["Waiting for native repeat / final result"]="Ожидание повтора / результата",
         ["Revive taps sent | awaiting confirmation"]="Нажатия оживления отправлены; ожидание",
@@ -2910,7 +2531,6 @@ do
         ["Initial hire rejected; review new shaft"]="Найм отклонён; проверь новую шахту",
         ["Unexpected AUTO dialog; review manually"]="Неожиданное окно AUTO; проверь",
         ["Native AUTO + SELL; refill FIFO orders"]="Игровые AUTO и SELL; повтор рецепта",
-        ["Only unlocked, unequipped crafted gear"]="Только свободные незаблокированные вещи",
         ["Team combo excluded from personal DPS."]="Командное комбо не входит в личный DPS.",
         ["Memory only: executor has no writefile"]="Только память: нет writefile",
         ["No recurring cash / no affordable gain"]="Нет регулярного дохода или доступного прироста",
@@ -2922,12 +2542,10 @@ do
         ["Native AUTO stopped; enable to resume"]="Игровая AUTO остановлена; включи для продолжения",
         ["Conflicting gear slot; equip manually"]="Конфликт слота; надень вручную",
         ["Ore count unconfirmed; check crucible"]="Руда не подтверждена; проверь тигель",
-        ["No affordable one-material substitute"]="Нет доступной замены одного материала",
         ["Waiting for unobstructed normal Mine"]="Ожидание обычной шахты",
         ["Replacement uncertain; check workers"]="Замена не подтверждена; проверь шахтёров",
         ["Waiting for Blast Master tab / board"]="Ожидание вкладки / доски",
         ["Disable native Forge AUTO SELL first"]="Выключи игровую AUTO SELL",
-        ["Protected ore: use classic smith for"]="Руда защищена; выбери обычного кузнеца для",
         ["Waiting for native gear in inventory"]="Ожидание предмета в инвентаре",
         ["Unknown forge grade; review manually"]="Неизвестный ранг; проверь вручную",
         ["80 canes / once per native cooldown"]="80 леденцов; раз за откат",
@@ -2940,7 +2558,6 @@ do
         ["Waiting for unobstructed Mine page"]="Ожидание свободного окна шахты",
         ["Set native Forge AUTO to OFF first"]="Выключи игровую AUTO FORGE",
         ["Queue only missing potion batches"]="Добавляет только недостающие зелья",
-        ["Stop smith and finish craft first"]="Останови кузнеца и закончи ковку",
         ["recipes; retries require more ore"]="рецептов; повторы требуют руды",
         ["Join a raid to track the session."]="Войди в рейд для сбора статистики.",
         ["Batch reserved; confirming roster"]="Бюджет зарезервирован; проверка состава",
@@ -2949,9 +2566,6 @@ do
         ["Order changed; review AUTO dialog"]="Заказ изменился; проверь AUTO",
         ["Passive normally; event priority"]="Фоновый сбор; приоритет события",
         ["All 63 cells | gold + Mega Blast"]="Все 63 клетки; золото и мегавзрыв",
-        ["FIFO orders; lock completed gear"]="Очередь заказов; блокировка готовых вещей",
-        ["ABANDON TRACKING / KEEP NEW GEAR"]="СБРОСИТЬ / СОХРАНИТЬ ВЕЩИ",
-        ["DPS / Tank / Raid recipe builder"]="Рецепты DPS / танк / рейд",
         ["Auto-saved locally (per account)"]="Автосохранение на устройстве",
         ["Batch budget changed; replanning"]="Бюджет изменился; перерасчёт",
         ["No beneficial target / measuring"]="Нет выгодной цели / замер",
@@ -2962,17 +2576,13 @@ do
         ["Revive allies at native tap gap"]="Оживление союзников с игровым интервалом",
         ["Planning horizon / search depth"]="Горизонт / глубина поиска",
         ["Optimize actual owned equipment"]="Подбор имеющейся экипировки",
-        ["Codex progress / next milestone"]="Кодекс / следующий бонус",
         ["Lookahead: baseline / measuring"]="Планирование: замер базового дохода",
         ["Waiting for roster confirmation"]="Ожидание подтверждения состава",
         ["Winter event ended during batch"]="Зимнее событие завершилось при замене",
         ["Saving for new shaft first hire"]="Копим на первый найм в новой шахте",
         ["Hire rejected; check empty slot"]="Найм отклонён; проверь слот",
         ["Waiting for server confirmation"]="Ожидание ответа сервера",
-        ["No unprotected low-quality gear"]="Нет свободных вещей низкого качества",
-        ["1. Custom order / stat filters"]="1. Заказ и фильтры статов",
         ["QUEUE COMPLETE SWIFT DPS BUILD"]="В ОЧЕРЕДЬ ВЕСЬ СЕТ DPS",
-        ["Tracking reset; gear protected"]="Отслеживание сброшено; вещи защищены",
         ["recipes (first-attempt budget)"]="рецептов (бюджет первых попыток)",
         ["Maintain stock / desired total"]="Поддерживать запас зелий",
         ["Stock targets / estimated cost"]="Запасы и оценка стоимости",
@@ -3012,7 +2622,6 @@ do
         ["New mine staffed; replanning"]="Шахтёр нанят; перерасчёт",
         ["Sale rejected; check workers"]="Продажа отклонена; проверь шахтёров",
         ["Finished | next race pending"]="Финиш; ожидание гонки",
-        ["Stop Native Blacksmith first"]="Сначала останови встроенного кузнеца",
         ["Closing native AUTO settings"]="Закрытие настроек AUTO",
         ["Opening native AUTO settings"]="Открытие настроек AUTO",
         ["Loadout confirmation timeout"]="Тайм-аут подтверждения комплекта",
@@ -3020,8 +2629,7 @@ do
         ["Only when DODGE turns green"]="Только в зелёное окно уклонения",
         ["Potion use / boost settings"]="Зелья и бусты",
         ["Forge queue / locked orders"]="Очередь / готовые заказы",
-        ["Dry run (mining / loadouts)"]="Тест без трат (шахты / сеты)",
-        ["Generated recipe candidates"]="Подбор рецептов",
+        ["Dry run (mining)"]="Тест без трат (шахты)",
         ["Equipment state unavailable"]="Данные экипировки недоступны",
         ["Passive | no page switching"]="Фоновый режим; без смены вкладок",
         ["Buying to accelerate saving"]="Покупка для ускорения накопления",
@@ -3045,7 +2653,6 @@ do
         ["Waiting for boost + potion"]="Ожидание буста и зелья",
         ["Waiting for free interface"]="Ожидание свободного интерфейса",
         ["Waiting for active request"]="Ожидание текущего запроса",
-        ["Stop Auto Blacksmith first"]="Сначала останови обычного кузнеца",
         ["Attack at native cooldown"]="Атаки с игровым интервалом",
         ["Settings & session queues"]="Настройки и очереди",
         ["Raid/Siege packet monitor"]="Монитор событий рейда / осады",
@@ -3056,9 +2663,6 @@ do
         ["Enabling native auto-sell"]="Включение автопродажи",
         ["Waiting for offers / news"]="Ожидание рекламы / новостей",
         ["Native craft start failed"]="Не удалось начать игровую AUTO",
-        ["Explicit pet / gear plan"]="Выбранный набор питомцев и вещей",
-        ["Equipment & pet profiles"]="Профили вещей и питомцев",
-        ["Minimum material reserve"]="Мин. резерв материалов",
         ["Join a raid to track it."]="Войди в рейд для статистики.",
         ["Settings encoding failed"]="Ошибка кодирования настроек",
         ["Waiting for player state"]="Ожидание данных игрока",
@@ -3094,7 +2698,6 @@ do
         ["Aim for PERFECT; start forging manually"]="Цель: PERFECT; начни ковку вручную",
         ["PERFECT target"]="Цель: PERFECT",
         ["Native Auto Blacksmith"]="Встроенный автокузнец",
-        ["2. Recipe / calculator"]="2. Рецепт и калькулятор",
         ["Build calculator error"]="Ошибка расчёта билда",
         ["verify active switches"]="проверь активные функции",
         ["Siege data unavailable"]="Данные осады недоступны",
@@ -3141,12 +2744,8 @@ do
         ["Manual sale estimate"]="Оценка ручной продажи",
         ["Shiny Ember Wyrmling"]="Блестящий огненный дракончик",
         ["Invalid stat filter"]="Неверный фильтр стата",
-        ["Raids won / tracked"]="Рейды выигр. / всего",
         ["Crafting statistics"]="Статистика ковки",
-        ["QUEUE PREVIEWED SET"]="ДОБАВИТЬ РАССЧИТАННЫЙ СЕТ",
-        ["Equipment optimizer"]="Оптимизатор экипировки",
         ["use Settings > Save"]="Настройки > Сохранить",
-        ["Frost Siege advisor"]="Советник морозной осады",
         ["Paused for minigame"]="Пауза: мини-игра",
         ["Waiting for meteors"]="Ожидание метеоритов",
         ["Placed at best cell"]="Выбрана лучшая клетка",
@@ -3157,8 +2756,6 @@ do
         ["Pet no longer owned"]="Питомец отсутствует",
         ["Interface language"]="Язык интерфейса",
         ["Minimum accuracy %"]="Мин. точность %",
-        ["Gold / hour (obs.)"]="Золото / час",
-        ["Sampling every 15s"]="Замер каждые 15 с",
         ["Build DPS (theory)"]="DPS билда (теория)",
         ["Auto-sell conflict"]="Конфликт автопродажи",
         ["tutorial / loading"]="обучение / загрузка",
@@ -3174,7 +2771,6 @@ do
         ["Waiting for STRIKE"]="Ожидание STRIKE",
         ["single-target est."]="оценка по одной цели",
         ["Connection problem"]="Ошибка соединения",
-        ["Sell below Mythic"]="Продажа ниже мифика",
         ["Brew queue (FIFO)"]="Очередь варки",
         ["Swift DPS Greaves"]="Скоростные поножи DPS",
         ["Swift DPS presets"]="Скоростные пресеты DPS",
@@ -3201,24 +2797,18 @@ do
         ["Swift DPS Helmet"]="Скоростной шлем DPS",
         ["Swift DPS Shield"]="Скоростной щит DPS",
         ["Swift DPS Amulet"]="Скоростной амулет DPS",
-        ["SESSION OVERVIEW"]="СВОДКА СЕССИИ",
-        ["Observed gold in"]="Получено золота",
-        ["Resource Manager"]="Менеджер ресурсов",
         ["Performance mode"]="Режим экономии",
         ["Ready to collect"]="Можно собрать",
-        ["Reserve conflict"]="Конфликт резерва",
         ["Forging order..."]="Ковка заказа...",
         ["Strike requested"]="Удар отправлен",
         ["No downed allies"]="Нет павших союзников",
         ["Loadout rejected"]="Комплект отклонён",
         ["Brakka Stonefist"]="Бракка Каменный Кулак",
         ["Boost Auto-Sell"]="Автопродажа с бустом",
-        ["Auto Blacksmith"]="Автокузнец",
         ["Cauldron: empty"]="Котёл пуст",
         ["NEW FORGE ORDER"]="НОВЫЙ ЗАКАЗ КОВКИ",
         ["Max Speed Boots"]="Ботинки (макс. скорость)",
         ["Swift Crit Ring"]="Скоростное кольцо на крит",
-        ["BALANCE HISTORY"]="ИСТОРИЯ БАЛАНСА",
         ["Dry run enabled"]="Включён тест без трат",
         ["Save to persist"]="Сохрани для перезахода",
         ["Visible results"]="Видимые результаты",
@@ -3227,7 +2817,7 @@ do
         ["collected input"]="нажатие выполнено",
         ["Settings loaded"]="Настройки загружены",
         ["before enabling"]="перед включением",
-        ["Need unreserved"]="Нужно свободных",
+        ["Need"]="Нужно",
         ["Dodge requested"]="Уклонение отправлено",
         ["Loadout applied"]="Комплект применён",
         ["Void Dragonling"]="Дракончик пустоты",
@@ -3255,12 +2845,10 @@ do
         ["Treasure Sense"]="Чутьё сокровищ",
         ["Ember Wyrmling"]="Огненный дракончик",
         ["Meteor Shower"]="Метеоритный дождь",
-        ["Apply loadout"]="Применение комплекта",
         ["Stock Planner"]="Планировщик запасов",
         ["Expected gain"]="Прирост дохода",
         ["LOCKED ORDERS"]="ГОТОВЫЕ ЗАКАЗЫ",
         ["Grade unknown"]="Ранг неизвестен",
-        ["Orders locked"]="Заказы готовы",
         ["APPLY PREVIEW"]="ПРИМЕНИТЬ",
         ["Optimizer off"]="Оптимизатор выключен",
         ["taps/s target"]="нажатий/с (цель)",
@@ -3306,12 +2894,9 @@ do
         ["Auto Revive"]="Автооживление",
         ["Time to buy"]="До покупки",
         ["Queue empty"]="Очередь пуста",
-        ["CHEAPER MIX"]="ДЕШЕВЛЕ",
         ["Queue limit"]="Лимит очереди",
         ["FORGE QUEUE"]="ОЧЕРЕДЬ КОВКИ",
         ["SAVE TARGET"]="СОХРАНИТЬ ЦЕЛЬ",
-        ["Pet Manager"]="Менеджер питомцев",
-        ["SET RESERVE"]="УСТАНОВИТЬ РЕЗЕРВ",
         ["Gifts first"]="Сначала подарки",
         ["Diagnostics"]="Диагностика",
         ["Mythic seen"]="Получено мификов",
@@ -3363,8 +2948,6 @@ do
         ["Lookahead"]="Планирование",
         ["ore value"]="стоимость руды",
         ["Set added"]="Комплект добавлен",
-        ["WORKSPACE"]="АКТИВНЫЕ ЗАДАЧИ",
-        ["CALCULATE"]="РАССЧИТАТЬ",
         ["Set KEEP."]="Выбери KEEP (оставлять).",
         ["available"]="доступны",
         ["Hub queue"]="Очередь",
@@ -3386,7 +2969,6 @@ do
         ["Language"]="Язык",
         ["Required"]="Требуется",
         ["2x boost"]="Буст ×2",
-        ["Recovery"]="Восстановление",
         ["Captured"]="Сохранён",
         ["Restored"]="Восстановлено",
         ["end rate"]="итог. доход",
@@ -3422,7 +3004,6 @@ do
         ["3x rush"]="Буст ×3",
         ["critDmg"]="крит. урон",
         ["ability"]="способность",
-        ["PREVIEW"]="ПРОСМОТР",
         ["CAPTURE"]="ЗАПОМНИТЬ",
         ["Stopped"]="Остановлено",
         ["Applied"]="Применён",
@@ -3496,8 +3077,6 @@ do
         ["Digger"]="Копатель",
         ["Forge"]="Ковка",
         ["Raids"]="Рейды",
-        ["Tools"]="Инструм.",
-        ["TOOLS"]="ИНСТРУМЕНТЫ",
         ["Phone"]="Телефон",
         ["CLEAR"]="ОЧИСТИТЬ",
         ["speed"]="скорость",
@@ -3537,7 +3116,6 @@ do
         ["Alpha"]="Альфа",
         ["Build"]="Билд",
         ["Added"]="Добавлено",
-        ["Home"]="Главная",
         ["Tall"]="Вертикальный",
         ["Wide"]="Широкий",
         ["Stat"]="Стат",
@@ -3669,9 +3247,9 @@ do
 end
 
 local function buildHubUI()
-local groups={Events={"gifts","meteors","race","boss","boost","shopboost","lode","blast","ads"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smith","smithnative","gearsell"},Raids={"raiddodge","raidstrike","raidrevive","raidrepeat"}}
-local tabs={"Home","Mining","Forge","Events","Alchemy","Raids","Tools","Settings"}
-local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smith","smithnative","gearsell","ads","raiddodge","raidstrike","raidrevive","raidrepeat","smartbrew","loadouts"}
+local groups={Events={"race","gifts","meteors","boss","boost","shopboost","lode","blast","ads"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smithnative"},Raids={"raiddodge","raidstrike","raidrevive","raidrepeat"}}
+local tabs={"Mining","Forge","Events","Alchemy","Raids","Settings"}
+local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smithnative","ads","raiddodge","raidstrike","raidrevive","raidrepeat","smartbrew"}
 local C={bg=Color3.fromRGB(19,22,28),card=Color3.fromRGB(32,37,46),text=Color3.fromRGB(240,243,248),muted=Color3.fromRGB(147,159,175),accent=Color3.fromRGB(255,154,66),on=Color3.fromRGB(34,150,108),off=Color3.fromRGB(60,68,82)}
 local function new(class,parent,props)
     local o=Instance.new(class)
@@ -3692,20 +3270,20 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.11  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.12  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
-local summary=label(body,"0 / 25 active",14,0,180,25,12,C.muted,true)
+local summary=label(body,"0 / 22 active",14,0,180,25,12,C.muted,true)
 local allOff=btn(body,"ALL OFF",238,0,78,25,C.off)
 local pages,tabButtons,rows={},{},{}
-local selected="Home"
+local selected="Mining"
 local function switch(name)
     selected=name
     for k,p in pairs(pages) do p.Visible=k==name; tabButtons[k].BackgroundColor3=k==name and C.on or C.card end
 end
 for i,name in ipairs(tabs) do
-    local tab=btn(body,name,10+((i-1)%4)*78,32+math.floor((i-1)/4)*32,74,28,C.card); tab.TextSize=11
+    local tab=btn(body,name,10+((i-1)%3)*104,32+math.floor((i-1)/3)*32,100,28,C.card); tab.TextSize=11
     tabButtons[name]=tab
     local scroll=new("ScrollingFrame",body,{Position=UDim2.fromOffset(10,100),Size=UDim2.fromOffset(310,340),BackgroundTransparency=1,BorderSizePixel=0,CanvasSize=UDim2.fromOffset(0,0),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollBarThickness=3,ScrollBarImageColor3=C.muted,ScrollingDirection=Enum.ScrollingDirection.Y,Visible=false})
     new("UIListLayout",scroll,{Padding=UDim.new(0,6),SortOrder=Enum.SortOrder.LayoutOrder})
@@ -3715,9 +3293,6 @@ end
 local function toggle(m,value)
     if m.enabled==value then return end
     if value and hub.v3.blockedQueue(m.id) then status(m,"Interrupted order: review queues in Settings"); return end
-    if value and (m.id=="smith" or m.id=="smithnative") and hub.smithModeBlocked(m.id) then
-        status(m,"Stop other smith / recover pending order first"); return
-    end
     m.enabled=value; m.generation=m.generation+1; m.next=0
     if m.id=="autosell" then m.cleanup=not value and m.owns==true end
     if m.reset then m.reset() end
@@ -3911,7 +3486,7 @@ do
     connect(sb.Activated,function() si=si%#statOptions+1; sb.Text="Stat: "..statOptions[si] end)
     label(p,"Quantity (1–20) / stat in raw units",11,161,205,28,11,C.muted)
     local quantity=boxInput(p,"1",228,161,67,30)
-    local orePanel=panel(fp,150+#F.OreOrder*34,6)
+    local orePanel=panel(p,80+30+#F.OreOrder*34,6)
     label(orePanel,"MATERIALS / 10–200 ores",11,5,280,23,14,C.accent,true)
     local inputs={}
     for i,id in ipairs(F.OreOrder) do
@@ -3921,20 +3496,12 @@ do
     end
     local yy=30+#F.OreOrder*34
     local add=btn(orePanel,"ADD CUSTOM ORDER",10,yy,285,26,C.on)
-    local preview=btn(orePanel,"PREVIEW",10,yy+32,140,26,C.off)
-    local alt=btn(orePanel,"CHEAPER MIX",155,yy+32,140,26,C.off)
-    local report=label(orePanel,"",11,yy+60,280,53,10,C.muted); report.TextWrapped=true; report.TextTruncate=Enum.TextTruncate.None
+    local report=label(orePanel,"",11,yy+32,280,42,10,C.muted); report.TextWrapped=true; report.TextTruncate=Enum.TextTruncate.None
     local function readInputs()
         local ores={}
         for id,b in pairs(inputs) do local n=tonumber(b.Text); if not n or n<0 or n%1~=0 or n>200 then return nil,"Invalid amount: "..id end; if n>0 then ores[id]=n end end
         local acc=tonumber(accuracy.Text); if not acc or acc<0 or acc>100 then return nil,"Invalid accuracy" end
         return ores,acc
-    end
-    local function showPreview(o,acc)
-        local v,why=hub.v3.preview(types[ti],R.Qualities[qi].id,acc,o)
-        if not v then report.Text=why; return end
-        local a={}; for _,k in ipairs({"atk","hp","def","speed","crit","critDmg","atkPct","hpPct","defPct"}) do if v.stats[k] then a[#a+1]=k.." "..fmt(v.stats[k]) end end
-        report.Text=v.def.name.." / "..v.grade.." / ore value "..fmt(v.cost).."\n"..table.concat(a," | ")
     end
     connect(add.Activated,function()
         local ores,acc=readInputs(); if not ores then report.Text=acc; return end
@@ -3944,17 +3511,11 @@ do
         for _=1,count do local ok,why=hub.smithAdd(types[ti],R.Qualities[qi].id,acc,ores,k,val); if not ok then report.Text=why; return end end
         report.Text="Queued x"..count; msg.Text=hub.locale.raw(report)
     end)
-    connect(preview.Activated,function() local o,a=readInputs(); if o then showPreview(o,a) else report.Text=a end end)
-    connect(alt.Activated,function()
-        local o,a=readInputs(); if not o then report.Text=a; return end
-        local k=si>1 and statOptions[si] or nil; local val=tonumber(minValue.Text); if k and (not val or val<0) then report.Text="Invalid stat filter"; return end
-        if not Store.state then report.Text="Waiting for inventory"; return end
-        local x,why=hub.v3.alternate(types[ti],R.Qualities[qi].id,a,o,Store.state,k,val)
-        if not x then report.Text=why; return end
-        for id,b in pairs(inputs) do b.Text=tostring(x[id] or 0) end; showPreview(x,a)
-    end)
-    fold(fp,p,"1. Custom order / stat filters",5,false)
-    fold(fp,orePanel,"2. Recipe / calculator",6,false)
+    -- Manual material entry is part of the custom order, not a calculator.
+    orePanel.Parent=p; orePanel.Position=UDim2.fromOffset(0,200)
+    orePanel.Size=UDim2.new(1,0,0,yy+80)
+    p.Size=UDim2.new(1,-5,0,200+yy+80)
+    fold(fp,p,"Custom forge order",5,false)
     -- Swift DPS build: maximum Swift, strong raw dagger damage, full damage/crit traits on armor.
     -- Boots prioritize maximum movement; ring prioritizes critical damage among tested mixes.
     local templates={
@@ -3986,11 +3547,6 @@ do
     local full=btn(t,"QUEUE COMPLETE SWIFT DPS BUILD",10,y+68,285,30,C.on)
     connect(full.Activated,function() addRange(1,9) end)
     fold(fp,t,"Swift DPS presets",7,false)
-    local recovery=panel(fp,75,8)
-    label(recovery,"Recovery: turn both Blacksmith modes off",11,5,280,19,10,C.muted)
-    local abandon=btn(recovery,"ABANDON TRACKING / KEEP NEW GEAR",10,29,285,32,C.off)
-    connect(abandon.Activated,function() msg.Text=hub.smithAbandon() and "Tracking reset; gear protected" or "Stop smith and finish craft first" end)
-    fold(fp,recovery,"Recovery",8,false)
     local list=panel(fp,90,9)
     label(list,"FORGE QUEUE",11,5,210,22,14,C.accent,true)
     local clear=btn(list,"CLEAR",230,5,65,24,C.off)
@@ -4019,7 +3575,6 @@ end
 -- V3 GUI TOOLS
 do
     local V=hub.v3
-    local completedAtStart=#hub.smithOrders.done
     local function textBlock(p,t,x,y,w,h,size,col)
         local l=label(p,t,x,y,w,h,size,col); l.TextWrapped=true; l.TextTruncate=Enum.TextTruncate.None; l.TextYAlignment=Enum.TextYAlignment.Top; return l
     end
@@ -4038,27 +3593,6 @@ do
         connect(b.Activated,function() V[k]=not V[k]; b.Text=V[k] and "ON" or "OFF"; b.BackgroundColor3=V[k] and C.on or C.off end)
         return b
     end
-    -- Home: only four compact metrics, chart, and links. No wall of switch rows.
-    local home=pages.Home
-    local overview=panel(home,132,1)
-    label(overview,"SESSION OVERVIEW",11,5,280,22,13,C.accent,true)
-    label(overview,"Observed gold in",11,32,136,18,11,C.muted)
-    local gold=label(overview,"--",11,48,136,25,19,C.text,true)
-    label(overview,"Gold / hour (obs.)",151,32,143,18,11,C.muted)
-    local rate=label(overview,"--",151,48,143,25,19,C.text,true)
-    label(overview,"Orders locked",11,79,136,17,11,C.muted)
-    local crafts=label(overview,"0",11,96,136,25,19,C.text,true)
-    label(overview,"Raids won / tracked",151,79,143,17,11,C.muted)
-    local raids=label(overview,"0 / 0",151,96,143,25,19,C.text,true)
-    local history=panel(home,96,2)
-    label(history,"BALANCE HISTORY",11,4,280,20,12,C.accent,true)
-    local bars={}; for i=1,16 do local f=new("Frame",history,{BackgroundColor3=C.accent,BorderSizePixel=0,AnchorPoint=Vector2.new(0,1),Position=UDim2.fromOffset(11+(i-1)*17.5,73),Size=UDim2.fromOffset(12,2)}); corner(f,3); bars[i]=f end
-    local chartNote=label(history,"Sampling every 15s",11,74,280,19,10,C.muted)
-    local quick=panel(home,110,3)
-    label(quick,"WORKSPACE",11,4,280,22,13,C.accent,true)
-    local states=textBlock(quick,"",11,30,280,48,11,C.muted)
-    local tools=btn(quick,"TOOLS",10,77,140,26,C.off); connect(tools.Activated,function() switch("Tools") end)
-    local settings=btn(quick,"SETTINGS",155,77,140,26,C.off); connect(settings.Activated,function() switch("Settings") end)
     -- Mining options with explicit opt-ins. Existing two switches remain visible at top.
     local mp=pages.Mining; local mo=panel(mp,233,6)
     label(mo,"Planning horizon / search depth",11,4,280,22,12,C.accent,true)
@@ -4068,65 +3602,14 @@ do
     option(mo,"transport","Upgrade transport",66)
     option(mo,"storage","Expand full warehouse",99)
     option(mo,"unlock","Open next mine + hire budget",132)
-    option(mo,"dry","Dry run (mining / loadouts)",165)
+    option(mo,"dry","Dry run (mining)",165)
     textBlock(mo,"Batches reserve all hires before selling. Refunds reduce net cost, not the safety budget. Dry run pauses batch spending.",11,199,280,30,10,C.muted)
     fold(mp,mo,"Planning & optional spending",6,false)
-    -- Forge session statistics and generated build recommendations (not claimed global maxima).
+    -- Native forging statistics.
     local fp=pages.Forge
     local fs=panel(fp,77,0)
     local fStats=textBlock(fs,"",11,8,280,62,12,C.muted)
     fold(fp,fs,"Crafting statistics",0,false)
-    local builds=panel(fp,170,10)
-    label(builds,"Generated recipe candidates",11,5,280,22,13,C.accent,true)
-    local buildGoal="DPS"; cycle(builds,{"DPS","Tank","Raid","Speed"},buildGoal,10,31,140,30,function(v) buildGoal=v; V.buildPlan=nil end)
-    local calc=btn(builds,"CALCULATE",155,31,140,30,C.off)
-    local buildText=textBlock(builds,"Uses current inventory, approximate item formulas. No ore spent during preview.",11,66,280,61,11,C.muted)
-    local queueBuild=btn(builds,"QUEUE PREVIEWED SET",10,131,285,30,C.on)
-    local function buildCandidate(s,goal)
-        local F=V.F; local plan={}; local kinds={"dagger","helmet","chestplate","gloves","pants","boots","shield","ring","amulet"}
-        local supply={}; for _,id in ipairs(F.OreOrder) do supply[id]=V.available(s,id,false) end
-        local function score(p)
-            local z=p.stats
-            if goal=="Tank" then return (z.hp or 0)+2*(z.def or 0)+10000*((z.hpPct or 0)+(z.defPct or 0)) end
-            if goal=="Speed" then return (z.speed or 0)*1000+(z.atk or 0) end
-            if goal=="Raid" then return (z.atk or 0)*4+(z.hp or 0)*.5+(z.def or 0)*2+10000*((z.atkPct or 0)+(z.hpPct or 0)*.5+(z.crit or 0)+(z.critDmg or 0)*.3) end
-            return (z.atk or 0)*(p.def.atkSpeed or 1)+10000*((z.atkPct or 0)+(z.crit or 0)+(z.critDmg or 0)*.3)
-        end
-        -- Evaluate pure materials and common 70/30 mixes at two quantities.
-        -- Greedy reservation across the set prevents proposing more than current stock for the first attempts.
-        for _,kind in ipairs(kinds) do
-            local best,bscore=nil,-math.huge
-            local function test(ores)
-                for id,n in pairs(ores) do if supply[id]<n then return end end
-                local r=F.evaluate(ores); if not r or r.tier>(s.forgeLevel or 0) then return end
-                if (kind=="ring" or kind=="amulet") and r.tier<F.AccessoryTier then return end
-                local p=V.preview(kind,"Mythic",95,ores); if not p then return end
-                local n=score(p); if n>bscore then best={kind=kind,ores=ores,name=p.def.name}; bscore=n end
-            end
-            for _,id in ipairs(F.OreOrder) do
-                for _,n in ipairs({10,30,90,200}) do
-                    test({[id]=n})
-                    for _,mix in ipairs(F.OreOrder) do if mix~=id and F.Traits[mix] then local m=math.floor(n*.3); test({[id]=n-m,[mix]=m}) end end
-                end
-            end
-            if best then for id,n in pairs(best.ores) do supply[id]=supply[id]-n end; plan[#plan+1]=best end
-        end
-        return plan
-    end
-    connect(calc.Activated,function()
-        local s=Store.state; if not s or not s.materials then buildText.Text="Waiting for inventory"; return end
-        local ok,result=pcall(buildCandidate,s,buildGoal)
-        if not ok then V.log("Build",result); buildText.Text="Build calculator error"; return end
-        V.buildPlan=result; local a={}; for _,q in ipairs(result) do a[#a+1]=q.name end
-        buildText.Text=#result.." / 9 recipes (first-attempt budget)\n"..table.concat(a,", ")
-    end)
-    connect(queueBuild.Activated,function()
-        if not V.buildPlan then buildText.Text="Calculate a set first"; return end
-        if #hub.smithOrders.queue+#V.buildPlan>100 then buildText.Text="Queue limit: 100"; return end
-        for _,q in ipairs(V.buildPlan) do local ok,why=hub.smithAdd(q.kind,"Mythic",95,q.ores); if not ok then buildText.Text=why; return end end
-        buildText.Text="Queued "..#V.buildPlan.." recipes; retries require more ore"; V.buildPlan=nil
-    end)
-    fold(fp,builds,"DPS / Tank / Raid recipe builder",10,false)
     -- Stock planner targets: edit one selected potion; no massive list of inputs.
     local sp=panel(ap,142,15); local rid=Alchemy.Recipes[1].id
     label(sp,"Maintain stock / desired total",11,4,280,22,12,C.accent,true)
@@ -4137,81 +3620,6 @@ do
     local stockSave=btn(sp,"SAVE TARGET",10,91,285,30,C.on)
     connect(stockSave.Activated,function() V.targets[rid]=V.num(stockInput.Text,0,100000,0); stockInput.Text=tostring(V.targets[rid]); V.log("Stock",rid.." target "..stockInput.Text) end)
     fold(ap,sp,"Stock targets / estimated cost",15,false)
-    -- Tools are accordions. Explicit preview and apply, so no incidental gear changes.
-    local tp=pages.Tools; local petPanel=panel(tp,240,1)
-    label(petPanel,"Optimize equipped pet bonuses",11,4,280,23,12,C.accent,true)
-    cycle(petPanel,{"mining","damage","gold","drop","hp","raid"},V.petGoal,10,31,140,30,function(g) V.petGoal=g; V.petPreview=nil end)
-    local petCalc=btn(petPanel,"PREVIEW",155,31,140,30,C.off)
-    local petText=textBlock(petPanel,"Choose a goal, then preview your owned pets.",11,67,280,120,11,C.muted)
-    local petApply=btn(petPanel,"APPLY PREVIEW",10,194,285,32,C.on)
-    local loadText
-    local function beginApply(q)
-        local m=hub.modules.loadouts
-        if m.enabled or m.busy then return false,"Loadout already running" end
-        if hub.v3.dry then return false,"Dry run enabled" end
-        if not q or not q.ids or not next(q.ids) then return false,"Preview / save a loadout first" end
-        V.apply=q; toggle(m,true); return true,"Queued loadout"
-    end
-    connect(petCalc.Activated,function()
-        local s=Store.state; local ok,ids,b,list=pcall(V.petPlan,s,V.petGoal)
-        if not ok or not b then petText.Text="Pet state unavailable"; return end
-        V.petPreview=ids; local lines={}
-        for i=1,#ids do local p=list[i]; lines[#lines+1]=p.name.." ★"..p.stars..(p.trait and " / "..p.trait.name or "") end
-        lines[#lines+1]=string.format("Mining x%.2f | ATK x%.2f | HP x%.2f",b.mining,b.damage,b.hp)
-        lines[#lines+1]=string.format("Gold x%.2f | Drop x%.2f",b.gold,b.drop)
-        petText.Text=table.concat(lines,"\n")
-    end)
-    connect(petApply.Activated,function() local ok,why=beginApply({kind="pet",ids=V.petPreview}); if not ok then petText.Text=why end end)
-    fold(tp,petPanel,"Pet Manager",1,false)
-    local gear=panel(tp,190,2)
-    label(gear,"Optimize actual owned equipment",11,5,280,22,12,C.accent,true)
-    cycle(gear,{"DPS","Tank","Raid","Speed"},V.gearGoal,10,31,140,30,function(g) V.gearGoal=g; V.gearPreview=nil end)
-    local gearCalc=btn(gear,"PREVIEW",155,31,140,30,C.off)
-    local gearText=textBlock(gear,"Uses heroStats, crit cap and equipped bonuses.",11,67,280,74,11,C.muted)
-    local gearApply=btn(gear,"APPLY PREVIEW",10,148,285,31,C.on)
-    connect(gearCalc.Activated,function()
-        local ok,ids,score,old,h=pcall(V.gearPlan,Store.state,V.gearGoal)
-        if not ok or not ids then gearText.Text="Equipment state unavailable"; if not ok then V.log("Gear",ids) end; return end
-        V.gearPreview=ids; local delta=old>0 and (score/old-1)*100 or 0
-        gearText.Text=string.format("%s: %s (%+.1f%%)\nDPS %s | HP %s | DEF %s\nSpeed %.1f | Crit %.1f%% | Power %s",V.gearGoal,fmt(score),delta,fmt(V.dps(h)),fmt(h.hp),fmt(h.def),h.speed,h.crit*100,fmt(h.power))
-    end)
-    connect(gearApply.Activated,function() local ok,why=beginApply({kind="gear",ids=V.gearPreview}); if not ok then gearText.Text=why end end)
-    fold(tp,gear,"Equipment optimizer",2,false)
-    local prof=panel(tp,178,3); local profile="Farm"
-    label(prof,"Named loadouts / explicit save",11,4,280,22,12,C.accent,true)
-    cycle(prof,{"Farm","Speed","DPS","Raid","Tank"},profile,10,31,140,30,function(v) profile=v end)
-    local saveProf=btn(prof,"CAPTURE",155,31,140,30,C.off)
-    local applyPet=btn(prof,"EQUIP PETS",10,68,140,30,C.on); local applyGear=btn(prof,"EQUIP GEAR",155,68,140,30,C.on)
-    loadText=textBlock(prof,"",11,102,280,35,11,C.muted)
-    local stopLoad=btn(prof,"STOP LOADOUT",10,139,285,29,C.off)
-    connect(saveProf.Activated,function()
-        local s=Store.state; if not s or not s.equipped or not s.pets then loadText.Text="Waiting for state"; return end
-        V.profiles[profile]={gear=copy(s.equipped),pets=copy(s.pets.equipped or {})}; V.log("Profile","Captured "..profile)
-        loadText.Text="Captured "..profile.."; use Settings > Save"
-    end)
-    connect(applyPet.Activated,function() local d=V.profiles[profile]; local ok,why=beginApply({kind="pet",ids=d and d.pets}); loadText.Text=why end)
-    connect(applyGear.Activated,function() local d=V.profiles[profile]; local ok,why=beginApply({kind="gear",ids=d and d.gear}); loadText.Text=why end)
-    connect(stopLoad.Activated,function() toggle(hub.modules.loadouts,false); loadText.Text="Stopped" end)
-    fold(tp,prof,"Equipment & pet profiles",3,false)
-    local res=panel(tp,175,4)
-    label(res,"Minimum material reserve",11,4,280,22,12,C.accent,true)
-    local ids={}; for _,r in ipairs(Materials.List or {}) do ids[#ids+1]=r.id end
-    if #ids==0 then for _,id in ipairs(V.F.OreOrder) do ids[#ids+1]=id end end
-    for _,r in ipairs(Alchemy.Recipes) do if not table.find(ids,r.id) then ids[#ids+1]=r.id end end
-    if #ids==0 then ids={"stone"} end
-    local ore=ids[1]; local reserveInput=input(res,string.format("%.0f",V.reserve(ore)),205,31,90,31)
-    cycle(res,ids,ore,10,31,190,31,function(id) ore=id; reserveInput.Text=string.format("%.0f",V.reserve(id)) end)
-    local reserveText=textBlock(res,"",11,68,280,54,11,C.muted)
-    local reserveSave=btn(res,"SET RESERVE",10,132,285,30,C.on)
-    connect(reserveSave.Activated,function()
-        if hub.smithPending() or hub.modules.smithnative.enabled or hub.modules.smithnative.busy or hub.modules.brew.busy then reserveText.Text="Stop forge / brew before changing reserve"; return end
-        V.reserves[ore]=V.num(reserveInput.Text,0,1e15,0); reserveInput.Text=tostring(V.reserves[ore]); V.log("Reserve",ore.." = "..reserveInput.Text)
-    end)
-    fold(tp,res,"Resource Manager",4,false)
-    local cod=panel(tp,214,5); local codText=textBlock(cod,"Waiting for Codex",11,8,280,199,11,C.muted)
-    fold(tp,cod,"Codex progress / next milestone",5,false)
-    local siege=panel(tp,212,6); local siegeText=textBlock(siege,"Waiting for Frost Siege",11,8,280,193,11,C.muted)
-    fold(tp,siege,"Frost Siege advisor",6,false)
     -- Raid analytics is always passive; toggle automation remains separate.
     local rp=pages.Raids; local analytics=panel(rp,230,5)
     local raidText=textBlock(analytics,"Join a raid to track the session.",11,8,280,212,11,C.muted)
@@ -4241,8 +3649,11 @@ do
     V.updateSaveLabel=function() saved.Text=V.saveMessage.."\n"..V.queueNotice() end
     connect(save.Activated,function() V.save(true); V.updateSaveLabel() end)
     connect(restore.Activated,function()
-        if hub.smithPending() or hub.nativeCraftBusy() or V.brewInFlight or hub.modules.brew.busy then
-            saved.Text="Finish or abandon active tracking before review"; return
+        if hub.modules.smithnative.enabled or hub.modules.smithnative.busy or hub.nativeCraftBusy() or V.brewInFlight or hub.modules.brew.busy then
+            saved.Text="Stop forge / brew before review"; return
+        end
+        if hub.smithPending() and not hub.acknowledgeNative() then
+            saved.Text="Finish active forge result before review"; return
         end
         if not V.queueHold.forge and not V.queueHold.brew then V.updateSaveLabel(); return end
         -- Explicit review only: player may remove an already fulfilled head in its queue.
@@ -4256,15 +3667,14 @@ do
     local applySwitch=btn(switches,"APPLY SWITCH PROFILE",10,67,285,30,C.on)
     local switchMsg=label(switches,"Profiles require manual apply",11,103,280,25,11,C.muted)
     connect(captureSwitch.Activated,function()
-        local d={}; for _,id in ipairs(order) do if id~="loadouts" then d[id]=hub.modules[id].enabled end end
+        local d={}; for _,id in ipairs(order) do d[id]=hub.modules[id].enabled end
         V.switchProfiles[switchProfile]=d; switchMsg.Text="Captured "..switchProfile.."; Save to persist"
     end)
     connect(applySwitch.Activated,function()
         local d=V.switchProfiles[switchProfile]; if type(d)~="table" then switchMsg.Text="Capture a profile first"; return end
-        if hub.smithPending() or hub.modules.smith.busy or hub.modules.smithnative.busy or hub.modules.autosell.owns or hub.modules.autosell.busy or hub.modules.loadouts.enabled or hub.modules.brew.busy then switchMsg.Text="Finish active work / restore auto-sell first"; return end
-        if d.smith and d.smithnative then switchMsg.Text="Profile contains conflicting smith modes"; return end
-        for _,id in ipairs(order) do if id~="loadouts" then toggle(hub.modules[id],false) end end
-        for _,id in ipairs(order) do if id~="loadouts" and d[id]==true then toggle(hub.modules[id],true) end end
+        if hub.smithPending() or hub.modules.smithnative.busy or hub.modules.autosell.owns or hub.modules.autosell.busy or hub.modules.brew.busy then switchMsg.Text="Finish active work / restore auto-sell first"; return end
+        for _,id in ipairs(order) do toggle(hub.modules[id],false) end
+        for _,id in ipairs(order) do if d[id]==true then toggle(hub.modules[id],true) end end
         switchMsg.Text="Applied "..switchProfile.."; verify active switches"
     end)
     fold(st,switches,"Saved switch profiles",3,false)
@@ -4278,19 +3688,7 @@ do
     local lastSlow=0; local refreshCounter=0
     V.refreshUI=function(page)
         local s=Store.state; if not s then return end
-        local ss=V.session; local t=os.clock()-ss.started
-        if page=="Home" then
-            gold.Text=fmt(ss.goldIn); rate.Text=t>5 and fmt(ss.goldIn*3600/t) or "--"
-            crafts.Text=tostring(math.max(0,#hub.smithOrders.done-completedAtStart))
-            local wins=0; for _,r in ipairs(V.raid.history) do if r.won then wins=wins+1 end end
-            raids.Text=wins.." / "..#V.raid.history
-            local lines={}; for _,id in ipairs({"mine","wintermine","smithnative","smith","boss","smartbrew"}) do local m=hub.modules[id]; if m.enabled then lines[#lines+1]=m.title..": "..m.status end; if #lines>=3 then break end end
-            states.Text=#lines>0 and table.concat(lines,"\n") or "All modules idle. Select a tab to begin."
-            local history=V.history; local start=math.max(1,#history-15); local mn,mx=math.huge,-math.huge
-            for i=start,#history do mn=math.min(mn,history[i].g); mx=math.max(mx,history[i].g) end
-            for i,b in ipairs(bars) do local p=history[start+i-1]; b.Visible=p~=nil; if p then b.Size=UDim2.fromOffset(12,math.max(2,8+38*(p.g-mn)/math.max(1,mx-mn))) end end
-            chartNote.Text="Balance "..fmt(s.gold or 0).." | observed spend "..fmt(ss.goldOut)
-        elseif page=="Forge" then
+        if page=="Forge" then
             local f=V.forgeStats or {starts=0,visible=0,mythic=0,ore=0}
             fStats.Text="Batch starts: "..f.starts.." | Visible results: "..f.visible.."\nMythic seen: "..f.mythic.." | Confirmed min ore: "..fmt(f.ore).."\nNative skipped results are not counted."
         elseif page=="Alchemy" then
@@ -4303,14 +3701,8 @@ do
                 local elapsed=a.time or os.clock()-a.start; local floor={}; for i,v in ipairs(a.floors) do floor[#floor+1]="F"..i..": "..duration(v) end
                 raidText.Text=(a.time and (a.won and "CLEARED" or "FAILED") or "LIVE").." | Floor "..a.floor.." | "..duration(elapsed).."\nHit DPS: "..fmt(a.damage/math.max(1,elapsed)).." | Damage: "..fmt(a.damage).."\nDamage received: "..fmt(a.taken).."\nDodges: "..a.dodge.." / "..a.slams.." | Revives: "..a.revives.."\n"..table.concat(floor,"  ")..theory.."\nTeam combo excluded from personal DPS."
             end
-        elseif page=="Tools" and os.clock()-lastSlow>1 then
-            local conflict=V.saleConflict(s); reserveText.Text="Owned: "..fmt((s.materials or {})[ore] or 0).." | Free: "..fmt(V.available(s,ore,false)).."\n"..(conflict and ("Auto-sell conflict: "..conflict..". Set KEEP.") or "Hub spending respects reserve. For reserved ores, select classic smith.")
-            if hub.modules.loadouts.enabled then loadText.Text=hub.modules.loadouts.status end
-            if cod.Visible then local ok,a=pcall(V.codexAdvice,s); codText.Text=ok and a or "Codex unavailable" end
-            if siege.Visible then local ok,a=pcall(V.siegeAdvice,s); siegeText.Text=ok and a or "Siege data unavailable" end
-            lastSlow=os.clock()
         elseif page=="Settings" and os.clock()-lastSlow>1 then
-            local ok=type(Formula.heroStats)=="function" and type(V.F.evaluate)=="function" and type(V.Pet.bonus)=="function" and type(Formula.shaftRate)=="function" and type(Winter.F.mining)=="function" and type(ArtIds.winter_present)=="string" and type(ArtIds.dig_lode)=="string"
+            local ok=type(Formula.heroStats)=="function" and type(V.F.evaluate)=="function" and type(Formula.shaftRate)=="function" and type(Winter.F.mining)=="function" and type(ArtIds.winter_present)=="string" and type(ArtIds.dig_lode)=="string"
             local list={"Client modules: "..(ok and "available" or "MISSING API"),"State: "..(s.tutorialDone and "ready" or "tutorial / loading"),"Disk: "..(type(writefile)=="function" and "available" or "session only"),"Raid/Siege packet monitor: "..(find(find(RSStorage,"Remotes"),"Delve") and "present" or "missing")}
             for i=math.max(1,#V.logs-4),#V.logs do list[#list+1]=V.logs[i] end
             diagText.Text=table.concat(list,"\n"); lastSlow=os.clock()
@@ -4319,7 +3711,7 @@ do
 end
 
 
-switch("Home")
+switch("Mining")
 do
     local V=hub.v3
     if V.resume and type(V.savedSwitches)=="table" then
@@ -4327,7 +3719,7 @@ do
         for _,id in ipairs(order) do
             -- Queues are already restored. Only interrupted jobs require review.
             if V.mineRecovery and V.mineRecovery[id] then status(hub.modules[id],"Interrupted roster change; review before enabling")
-            elseif id~="loadouts" and V.savedSwitches[id]==true then
+            elseif V.savedSwitches[id]==true then
                 toggle(hub.modules[id],true)
                 if hub.modules[id].enabled then count=count+1 end
             end
@@ -4354,7 +3746,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.11  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.12  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -4421,7 +3813,7 @@ local function run(m,dt)
     if not liveForge and (raidRoot() or (hub.raidReplayPending and hub.raidReplayPending())) and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for raid"); return end
     end
-    if m.id~="forge" and m.id~="smith" and m.id~="smithnative" and m.id~="race" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending and (inForge() or inRace() or hub.nativeCraftBusy()) then
+    if m.id~="forge" and m.id~="smithnative" and m.id~="race" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending and (inForge() or inRace() or hub.nativeCraftBusy()) then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for minigame"); return end
     end
     m.busy=true
@@ -4458,7 +3850,6 @@ connect(RS.Heartbeat,function(dt)
         end
     end
     sampleCash(Store.state)
-    hub.v3.stats(Store.state)
     if Store.state and Store.state.boost then
         local t,b,active=boostState(Store.state); syncCycle(t,b,active)
     end
@@ -4551,7 +3942,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.11] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.12] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
