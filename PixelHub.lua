@@ -1,4 +1,4 @@
--- PIXEL HUB v3.26 | Client build 2026-12-18 17:22:49
+-- PIXEL HUB v3.27 | Client build 2026-12-18 17:22:49
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -1290,15 +1290,22 @@ function Econ.goalState(g,s,winter,model,conversion)
         local p=g.package
         if type(p)~="table" or type(p.sales)~="table" or not validLevel(p.count) or p.count<1 or not Workers.ById[p.worker] then return stale() end
         local actual=Econ.roster(sh)
+        -- Shaft upgrades do not change the worker roster. Rebase the saved signatures.
+        local function rebase(sig)
+            if type(sig)~="string" then return nil end
+            return (sig:gsub("^[^|]+",tostring(sh.level),1))
+        end
+        p.before=rebase(p.before); p.after=rebase(p.after)
+        if not p.before or not p.after then return stale() end
         if actual==p.after then return done() end
         if actual~=p.before then
             -- Recover only a unique, exact prefix of the previously saved batch.
             -- Do not sell a changed slot after a disconnect or external edit.
-            if type(g.initial)~="table" or type(g.initial.miners)~="table" then return wait("Saved batch roster changed; review mine") end
-            local sim=cloneShaft(g.initial); local matches={}
+            if type(g.initial)~="table" or type(g.initial.miners)~="table" then return stale() end
+            local sim=cloneShaft(g.initial); sim.level=sh.level; local matches={}
             for sold=1,#p.sales do
                 local j=p.sales[sold]
-                if not validLevel(j) or not sim.miners[j] or not Econ.betterMiner(p.worker,sim.miners[j].t) then return wait("Saved batch roster changed; review mine") end
+                if not validLevel(j) or not sim.miners[j] or not Econ.betterMiner(p.worker,sim.miners[j].t) then return stale() end
                 table.remove(sim.miners,j)
                 if Econ.roster(sim)==actual then matches[#matches+1]={sold=sold,bought=0} end
             end
@@ -1306,9 +1313,9 @@ function Econ.goalState(g,s,winter,model,conversion)
                 sim.miners[#sim.miners+1]={t=p.worker,l=1}
                 if Econ.roster(sim)==actual then matches[#matches+1]={sold=#p.sales,bought=bought} end
             end
-            if #matches~=1 or Econ.roster(sim)~=p.after then return wait("Saved batch roster changed; review mine") end
+            if #matches~=1 or Econ.roster(sim)~=p.after then return stale() end
             local k=matches[1]; local count=#sh.miners-(#p.sales-k.sold)
-            if count<0 or count+p.count-k.bought>f.maxMiners(s) then return wait("Saved batch capacity changed") end
+            if count<0 or count+p.count-k.bought>f.maxMiners(s) then return stale() end
             local gross=0
             for i=0,p.count-k.bought-1 do gross=gross+f.hireCost(g.shaft,p.worker,count+i) end
             a.package={sales=p.sales,worker=p.worker,count=p.count,before=p.before,after=p.after,gross=gross,refund=0,net=gross}
@@ -1316,13 +1323,13 @@ function Econ.goalState(g,s,winter,model,conversion)
             c=gross; need=gross
         else
             local nextSh,check=Econ.package(f,g.shaft,sh,p.sales,p.worker,p.count,f.maxMiners(s))
-            if not check or check.after~=p.after then return wait("Saved batch capacity changed") end
+            if not check or check.after~=p.after then return stale() end
             a.package=check; x=nextSh; c=check.net; need=check.gross; refund=check.refund
         end
     else return stale() end
     need=need or c
     if type(c)~="number" or type(need)~="number" or c~=c or need~=need or c<0 or need<0 or need==math.huge or c==math.huge then
-        return wait("Saved target cost unavailable")
+        return stale()
     end
     local money=winter and view.snow or view.gold
     local gain=x and model.raw[g.shaft] and Econ.gain(model,g.shaft,x)*(conversion>0 and conversion or 1) or nil
@@ -1459,7 +1466,13 @@ local function mineStep(winter)
             model=Econ.model(s,winter); rate=model.stable
             real,measured,conversion=cashRate(winter); forecast=model.current*conversion
             local state,reason
-            a,state,reason=Econ.goalState(goal,s,winter,model,conversion)
+            local ok,reconstructed,result,why=pcall(Econ.goalState,goal,s,winter,model,conversion)
+            if ok then a,state,reason=reconstructed,result,why
+            else
+                hub.v3.log(m.id,"Saved target reconstruction: "..tostring(reconstructed))
+                status(m,"Saved target reconstruction failed; replanning")
+                state="stale"
+            end
             if state=="done" or state=="stale" then
                 Econ.setGoal(m,nil)
                 m.planInfo=nil
@@ -3151,7 +3164,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.26: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.27: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -4035,7 +4048,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.26  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.27  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4524,7 +4537,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.26  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.27  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4757,7 +4770,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.26] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.27] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
