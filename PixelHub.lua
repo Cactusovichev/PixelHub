@@ -1,4 +1,4 @@
--- PIXEL HUB v3.23 | Client build 2026-12-18 13:08:17
+-- PIXEL HUB v3.24 | Client build 2026-12-18 16:49:26
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -1923,7 +1923,6 @@ end)
 do
     local configModule=cfg:FindFirstChild("SnowCapsule")
     local capsule=configModule and require(configModule)
-    local gameConfig=require(cfg.GameConfig)
     register("snowcapsule","Auto Snow Capsule","Open up to 10 capsules per request",0.15,function(m)
         local s=Store.state
         if not capsule then status(m,"Snow Capsule unavailable in this client"); return end
@@ -1936,27 +1935,30 @@ do
             if s==p.state then status(m,"Waiting for capsule confirmation"); return end
             if p.claim then
                 if due then status(m,"Claim not confirmed; check Frostveil"); return end
-            elseif not due and snow>p.snow-p.cost then
+            elseif not due and not p.confirmed and snow>p.snow-p.cost then
                 status(m,"Capsule purchase unconfirmed; check inventory"); return
             end
             m.pending=nil
         end
         if os.clock()<(m.retryAt or 0) then return end
-        if not due and (Players.LocalPlayer:GetAttribute("PaidRandom")~=true or not Winter.active(Store.now())) then
-            status(m,"Snow Capsule unavailable"); return
+        if not due and Players.LocalPlayer:GetAttribute("PaidRandom")~=true then
+            status(m,"Snow Capsule unavailable: account restriction"); return
+        end
+        if not due and not Winter.active(Store.now()) then
+            status(m,"Snow Capsule unavailable: event ended"); return
         end
         -- Do not interfere with the native capsule dialog, particularly its
         -- automatic Frostveil claim presentation.
-        local native=pg:FindFirstChild("SnowCapsule",true)
+        local native=pg:FindFirstChild("FrostveilEvent")
         if native and visible(native) then status(m,"Close native Snow Capsule screen"); return end
         local n=0
         if not due then
-            local free=gameConfig.InventoryCapacity
-            for _ in pairs(s.items) do free=free-1 end
-            local affordable=math.min(free,math.floor(snow/capsule.Price))
+            -- Current Inventory UI reports unlimited gear slots. The native
+            -- purchase validates eligibility and capacity on the server.
+            local affordable=math.floor(snow/capsule.Price)
             for _,batch in ipairs({10,3,1}) do if affordable>=batch then n=batch; break end end
             if n==0 then
-                status(m,(snow<capsule.Price and "Need snowflakes: " or "Inventory full | Snowflakes: ")..fmt(snow))
+                status(m,"Need snowflakes: "..fmt(snow))
                 return
             end
         end
@@ -1981,7 +1983,7 @@ do
                 end
             end
             if #last>0 then m.lastReward=table.concat(last,", ") end
-            m.pending={state=s,snow=snow,cost=n*capsule.Price,claim=due}
+            m.pending={state=s,snow=snow,cost=n*capsule.Price,claim=due,confirmed=true}
             if res.pending then status(m,"Frostveil reserved; waiting for free claim")
             else status(m,(due and "Frostveil claimed" or ("Opened x"..n)).." | Snowflakes: "..fmt(tonumber(res.snow) or (snow-n*capsule.Price))) end
         elseif res and res.ok==false and res.msg and res.msg~="Connection problem" then
@@ -3143,7 +3145,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.23: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.24: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -3152,6 +3154,8 @@ do
         ["Open up to 10 capsules per request"]="До 10 капсул за запрос",
         ["Snow Capsule unavailable in this client"]="Капсулы недоступны в этой версии",
         ["Snow Capsule unavailable"]="Капсулы недоступны",
+        ["Snow Capsule unavailable: account restriction"]="Капсулы недоступны: ограничение аккаунта",
+        ["Snow Capsule unavailable: event ended"]="Капсулы недоступны: событие завершено",
         ["Waiting for capsule confirmation"]="Ожидание подтверждения капсул",
         ["Claim not confirmed; check Frostveil"]="Получение Frostveil не подтверждено",
         ["Capsule purchase unconfirmed; check inventory"]="Покупка не подтверждена; проверь инвентарь",
@@ -4024,7 +4028,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.23  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.24  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4513,7 +4517,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.23  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.24  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4746,7 +4750,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.23] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.24] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
