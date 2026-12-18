@@ -1,4 +1,4 @@
--- PIXEL HUB v3.10 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.11 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -143,13 +143,7 @@ local function fit(samples)
     local slope = (n*xy-sx*sy)/den
     if slope >= -0.01 then return nil end
     local intercept = (sy-slope*sx)/n
-    -- Estimate the center of the timing window; never extrapolate from a bad fit.
-    local due=base+(74-intercept)/slope
-    local maxResidual=0
-    for _,a in ipairs(samples) do
-        maxResidual=math.max(maxResidual,math.abs(a.d-(intercept+slope*(a.t-base))))
-    end
-    return due,-slope,maxResidual
+    return base+(74-intercept)/slope, -slope
 end
 local forge = register("forge", "Adaptive Forge", "Aim for PERFECT; start forging manually", 0, function(m, dt)
     local f = find(root(), "ForgeMinigame", true)
@@ -171,12 +165,12 @@ local forge = register("forge", "Adaptive Forge", "Aim for PERFECT; start forgin
                     if d>74 and d<192.39 then
                         -- A ring reused or reset must not inherit the previous timing fit.
                         if #a.samples>0 and d>a.samples[#a.samples].d then
-                            a.samples={}; a.due=nil; a.speed=nil; a.residual=nil
+                            a.samples={}; a.due=nil; a.speed=nil
                         end
                         table.insert(a.samples,{d=d,t=now})
                         if #a.samples>6 then table.remove(a.samples,1) end
-                        local due,speed,residual=fit(a.samples)
-                        if due then a.due,a.speed,a.residual=due,speed,residual end
+                        local due,speed=fit(a.samples)
+                        if due then a.due,a.speed=due,speed end
                     end
                 end
                 if idx < best then target={b=b,a=a,d=d}; best=idx end
@@ -188,20 +182,11 @@ local forge = register("forge", "Adaptive Forge", "Aim for PERFECT; start forgin
     status(m,string.format("PERFECT target | Spot %d",best))
     local dispatchNow=os.clock()
     if dispatchNow-forgeLast<0.051 or dispatchNow-a.lastTry<0.065 then return end
-    -- At ordinary FPS, the closest available frame is within half a frame of zero.
-    -- Use both the regression and the latest actual ring position; avoid early hits
-    -- when the fit is noisy, and fall back to the real 74px ring on poor samples.
+    -- Use the earlier, two-sample-compatible predictor with a half-frame
+    -- tolerance. The live ring at 74px remains an unconditional fallback.
     local frame=math.clamp(tonumber(dt) or 1/60,1/240,0.10)
     local lead=math.min(frame*0.5,0.025)
-    local ready=target.d<=74.001
-    if not ready and #a.samples>=3 and a.due and a.speed and a.residual then
-        local fromLatest=now+(target.d-74)/a.speed
-        local uncertainty=a.residual/a.speed
-        if uncertainty<=frame*0.35 and math.abs(a.due-fromLatest)<=frame*0.5 then
-            local center=(a.due+fromLatest)*0.5
-            ready=center-dispatchNow<=lead
-        end
-    end
+    local ready=target.d<=74.001 or (a.due and a.due-dispatchNow<=lead)
     if ready then
         a.lastTry=dispatchNow
         if emit(m,target.b,true) then forgeLast=dispatchNow end
@@ -2854,7 +2839,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.10: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.11: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -3707,7 +3692,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.10  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.11  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -3736,7 +3721,7 @@ local function toggle(m,value)
     m.enabled=value; m.generation=m.generation+1; m.next=0
     if m.id=="autosell" then m.cleanup=not value and m.owns==true end
     if m.reset then m.reset() end
-    m.status=value and "Waiting..." or "Off"
+    m.status=value and (m.id=="forge" and "Waiting for forge" or "Waiting...") or "Off"
     if m.id=="mine" or m.id=="wintermine" then
         m.planInfo=nil
         if not value and hub.mineTransaction==m then hub.mineTransaction=nil end
@@ -3795,7 +3780,12 @@ for name,ids in pairs(groups) do
             connect(more.Activated,function() expanded=not expanded; row.Size=UDim2.new(1,-5,0,expanded and 485 or 98); more.Text=expanded and "DETAILS -" or "DETAILS +" end)
         elseif h>80 then detail=label(row,"",11,72,280,23,11,C.accent) end
         rows[id]={st=st,count=count,sw=sw,detail=detail,tracking=tracking,page=name}
-        connect(sw.Activated,function() toggle(m,not m.enabled) end)
+        connect(sw.Activated,function()
+            toggle(m,not m.enabled)
+            sw.Text=m.enabled and "ON" or "OFF"
+            sw.BackgroundColor3=m.enabled and C.on or C.off
+            st.Text=m.status
+        end)
     end
 end
 local ap=pages.Alchemy
@@ -4364,7 +4354,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.10  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.11  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -4422,10 +4412,13 @@ local function run(m,dt)
     if hub.v3.blockedQueue(m.id) then status(m,"Interrupted order: review queues in Settings"); return end
     m.maintenanceOnly=false
     local maintain=m.id=="potions" and hub.hasMaintainedPotion()
-    if hub.v3.siegeActive and hub.v3.siegeActive() and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
+    -- A visible forge round is already in progress. A stale event or replay
+    -- reservation must not suppress the timing module for that existing round.
+    local liveForge=m.id=="forge" and inForge()
+    if not liveForge and hub.v3.siegeActive and hub.v3.siegeActive() and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for Frost Siege"); return end
     end
-    if (raidRoot() or (hub.raidReplayPending and hub.raidReplayPending())) and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
+    if not liveForge and (raidRoot() or (hub.raidReplayPending and hub.raidReplayPending())) and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for raid"); return end
     end
     if m.id~="forge" and m.id~="smith" and m.id~="smithnative" and m.id~="race" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending and (inForge() or inRace() or hub.nativeCraftBusy()) then
@@ -4558,7 +4551,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.10] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.11] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
