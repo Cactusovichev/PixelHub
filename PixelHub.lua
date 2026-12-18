@@ -1,4 +1,4 @@
--- PIXEL HUB v3.24 | Client build 2026-12-18 16:49:26
+-- PIXEL HUB v3.25 | Client build 2026-12-18 17:22:49
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -1928,7 +1928,9 @@ do
         if not capsule then status(m,"Snow Capsule unavailable in this client"); return end
         if not s or not s.tutorialDone or not s.winter or not s.items then status(m,"Waiting for game state"); return end
         local w=s.winter
-        local snow=tonumber(w.snow) or 0
+        local totalSnow=tonumber(w.snow) or 0
+        local restricted=Players.LocalPlayer:GetAttribute("PaidRandom")~=true
+        local snow=restricted and math.min(totalSnow,tonumber(w.freeSnow) or 0) or totalSnow
         local due=w.frostveilDue==true
         if m.pending then
             local p=m.pending
@@ -1941,9 +1943,6 @@ do
             m.pending=nil
         end
         if os.clock()<(m.retryAt or 0) then return end
-        if not due and Players.LocalPlayer:GetAttribute("PaidRandom")~=true then
-            status(m,"Snow Capsule unavailable: account restriction"); return
-        end
         if not due and not Winter.active(Store.now()) then
             status(m,"Snow Capsule unavailable: event ended"); return
         end
@@ -1958,7 +1957,7 @@ do
             local affordable=math.floor(snow/capsule.Price)
             for _,batch in ipairs({10,3,1}) do if affordable>=batch then n=batch; break end end
             if n==0 then
-                status(m,"Need snowflakes: "..fmt(snow))
+                status(m,(restricted and "Waiting for free snowflakes: " or "Need snowflakes: ")..fmt(snow))
                 return
             end
         end
@@ -1985,7 +1984,7 @@ do
             if #last>0 then m.lastReward=table.concat(last,", ") end
             m.pending={state=s,snow=snow,cost=n*capsule.Price,claim=due,confirmed=true}
             if res.pending then status(m,"Frostveil reserved; waiting for free claim")
-            else status(m,(due and "Frostveil claimed" or ("Opened x"..n)).." | Snowflakes: "..fmt(tonumber(res.snow) or (snow-n*capsule.Price))) end
+            else status(m,(due and "Frostveil claimed" or ("Opened x"..n)).." | Snowflakes: "..fmt(restricted and math.max(0,snow-n*capsule.Price) or (tonumber(res.snow) or (snow-n*capsule.Price)))) end
         elseif res and res.ok==false and res.msg and res.msg~="Connection problem" then
             m.retryAt=os.clock()+5
         else
@@ -3145,11 +3144,12 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.24: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.25: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["Waiting for free snowflakes"]="Ожидание бесплатных снежинок",
         ["Auto Snow Capsule"]="Авто снежные капсулы",
         ["Open up to 10 capsules per request"]="До 10 капсул за запрос",
         ["Snow Capsule unavailable in this client"]="Капсулы недоступны в этой версии",
@@ -4028,7 +4028,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.24  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.25  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4517,7 +4517,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.24  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.25  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4750,7 +4750,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.24] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.25] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
