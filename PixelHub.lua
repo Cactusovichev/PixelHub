@@ -1,4 +1,4 @@
--- PIXEL HUB v3.29 | Client build 2026-12-18 17:22:49
+-- PIXEL HUB v3.30 | Client build 2026-12-18 17:22:49
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -664,7 +664,7 @@ local function act(m,name,...)
     -- Only consecutive capsule requests skip the local one-second delay.
     -- The shared lock, fresh-state requirement and server limits still apply.
     if not (fastCapsule and lastActionWasCapsule) and os.clock()-actionTime<1 then return nil end
-    if Store.state==actionSnapshot then
+    if not fastCapsule and Store.state==actionSnapshot then
         if os.clock()-actionTime>=8 then status(m,"Waiting for fresh server state") end
         return nil
     end
@@ -1979,67 +1979,55 @@ do
             if not dismiss(native,"Close") then status(m,"Waiting for native capsule screen") end
             return
         end
-        local w=s.winter
-        local totalSnow=tonumber(w.snow) or 0
-        local restricted=Players.LocalPlayer:GetAttribute("PaidRandom")~=true
-        local snow=restricted and math.min(totalSnow,tonumber(w.freeSnow) or 0) or totalSnow
-        local due=w.frostveilDue==true
-        if m.pending then
-            local p=m.pending
-            if s==p.state then status(m,"Waiting for capsule confirmation"); return end
-            if p.claim then
-                if due then status(m,"Claim not confirmed; check Frostveil"); return end
-            elseif not due and not p.confirmed and snow>p.snow-p.cost then
-                status(m,"Capsule purchase unconfirmed; check inventory"); return
-            end
-            m.pending=nil
-        end
         if os.clock()<(m.retryAt or 0) then return end
-        if not due and not Winter.active(Store.now()) then
-            status(m,"Snow Capsule unavailable: event ended"); return
-        end
-        local n=0
-        if not due then
-            -- Current Inventory UI reports unlimited gear slots. The native
-            -- purchase validates eligibility and capacity on the server.
-            local affordable=math.floor(snow/capsule.Price)
-            for _,batch in ipairs({10,3,1}) do if affordable>=batch then n=batch; break end end
-            if n==0 then
-                status(m,(restricted and "Waiting for free snowflakes: " or "Need snowflakes: ")..fmt(snow))
-                return
-            end
-        end
-        if modal() then status(m,"Waiting for free interface"); return end
-        status(m,due and "Claiming Frostveil" or ("Opening x"..n.." | Snowflakes: "..fmt(snow)))
+        local due=s.winter.frostveilDue==true
         local ok,res
         if due then ok,res=act(m,"wSnowCapsule","claim")
-        elseif n==1 then ok,res=act(m,"wSnowCapsule","open")
-        else ok,res=act(m,"wSnowCapsule","open",n) end
+        else ok,res=act(m,"wSnowCapsule","open",10) end
         if ok==nil then return end
         if ok then
             if due then m.count=math.max(0,m.count-1)
-            else m.count=m.count+n-1 end
-            local rewards=type(res.rewards)=="table" and res.rewards or {res}
-            m.rewardCounts=m.rewardCounts or {}
-            local last={}
-            for _,r in ipairs(rewards) do
-                local d=type(r)=="table" and capsule.ById[r.id]
-                if d then
-                    m.rewardCounts[r.id]=(m.rewardCounts[r.id] or 0)+(d.n or 1)
-                    last[#last+1]=d.title
-                end
-            end
-            if #last>0 then m.lastReward=table.concat(last,", ") end
-            m.pending={state=s,snow=snow,cost=n*capsule.Price,claim=due,confirmed=true}
-            if res.pending then status(m,"Frostveil reserved; waiting for free claim")
-            else status(m,(due and "Frostveil claimed" or ("Opened x"..n)).." | Snowflakes: "..fmt(restricted and math.max(0,snow-n*capsule.Price) or (tonumber(res.snow) or (snow-n*capsule.Price)))) end
-        elseif res and res.ok==false and res.msg and res.msg~="Connection problem" then
-            m.retryAt=os.clock()+5
+            else m.count=m.count+9 end
+            status(m,due and "Frostveil claimed" or "Opening x10")
         else
-            m.pending={state=s,snow=snow,cost=n*capsule.Price,claim=due}
             m.retryAt=os.clock()+5
-            status(m,"Capsule purchase unconfirmed; check inventory")
         end
+    end)
+end
+
+-- Inventory sale: only known qualities strictly below Mythic, never equipped or locked.
+do
+    local R=require(cfg.Rarities)
+    register("sellbelowmythic","Auto Sell Below Mythic","Sell all unlocked, unequipped inventory gear below Mythic",0.5,function(m)
+        local s=Store.state
+        if not s or type(s.items)~="table" or type(s.equipped)~="table" then return end
+        local mythic=R.Info.Mythic or R.Info.mythic
+        if not mythic then
+            for k,v in pairs(R.Info) do if tostring(k):lower()=="mythic" then mythic=v; break end end
+        end
+        if not mythic or type(mythic.index)~="number" then status(m,"Mythic rarity unavailable"); return end
+        if hub.smithPending and hub.smithPending() then return end
+        if m.saleUID then
+            if not s.items[m.saleUID] then m.saleUID=nil
+            else status(m,"Waiting for sale confirmation"); return end
+        end
+        if os.clock()<(m.retryAt or 0) then return end
+        local worn={}
+        for _,uid in pairs(s.equipped) do worn[uid]=true end
+        for uid,it in pairs(s.items) do
+            local q=R.QualityById[it.q]
+            local r=q and R.Info[q.rarity]
+            if r and type(r.index)=="number" and r.index<mythic.index and not it.lk and not worn[uid] then
+                local ok,res=act(m,"sellItem",uid)
+                if ok then m.saleUID=uid
+                elseif ok==false then
+                    if not (res and res.ok==false and res.msg and res.msg~="Connection problem") then m.saleUID=uid end
+                    m.retryAt=os.clock()+5
+                end
+                return
+            end
+        end
+        status(m,"No eligible inventory gear")
     end)
 end
 
@@ -3192,7 +3180,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.29: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.30: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -4050,9 +4038,9 @@ do
 end
 
 local function buildHubUI()
-local groups={Events={"race","snowcapsule","gifts","meteors","boss","boost","shopboost","lode","blast","ads","greg"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smithnative"},Raids={"raiddodge","raidstrike","raidrevive","raidrepeat"}}
+local groups={Events={"race","snowcapsule","gifts","meteors","boss","boost","shopboost","lode","blast","ads","greg"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smithnative","sellbelowmythic"},Raids={"raiddodge","raidstrike","raidrevive","raidrepeat"}}
 local tabs={"Mining","Forge","Events","Alchemy","Raids","Settings"}
-local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smithnative","ads","raiddodge","raidstrike","raidrevive","raidrepeat","smartbrew","greg","snowcapsule"}
+local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smithnative","ads","raiddodge","raidstrike","raidrevive","raidrepeat","smartbrew","greg","snowcapsule","sellbelowmythic"}
 local C={bg=Color3.fromRGB(19,22,28),card=Color3.fromRGB(32,37,46),text=Color3.fromRGB(240,243,248),muted=Color3.fromRGB(147,159,175),accent=Color3.fromRGB(255,154,66),on=Color3.fromRGB(34,150,108),off=Color3.fromRGB(60,68,82)}
 local function new(class,parent,props)
     local o=Instance.new(class)
@@ -4076,7 +4064,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.29  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.30  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4565,7 +4553,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.29  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.30  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4798,7 +4786,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.29] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.30] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
