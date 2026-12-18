@@ -1,4 +1,4 @@
--- PIXEL HUB v3.8 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.9 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -117,8 +117,8 @@ local function pacedTap(m,b)
     m.next=now+m.tapGap
     return emit(m,b)
 end
--- 1. FORGE. The original ring equation is linear above diameter 74.
--- Read after the game's RenderStepped, predict using multiple samples.
+-- 1. FORGE. PERFECT is the zero timing error at ring diameter 74.
+-- Fit the shrinking ring and choose the closest available frame to its center.
 local forgeField, forgeStates, forgeLast = nil, weak(), -math.huge
 local function resetForge()
     forgeField, forgeStates, forgeLast = nil, weak(), -math.huge
@@ -143,9 +143,15 @@ local function fit(samples)
     local slope = (n*xy-sx*sy)/den
     if slope >= -0.01 then return nil end
     local intercept = (sy-slope*sx)/n
-    return base+(74-intercept)/slope, -slope
+    -- Estimate the center of the timing window; never extrapolate from a bad fit.
+    local due=base+(74-intercept)/slope
+    local maxResidual=0
+    for _,a in ipairs(samples) do
+        maxResidual=math.max(maxResidual,math.abs(a.d-(intercept+slope*(a.t-base))))
+    end
+    return due,-slope,maxResidual
 end
-local forge = register("forge", "Adaptive Forge", "Start forging manually", 0, function(m, dt)
+local forge = register("forge", "Adaptive Forge", "Aim for PERFECT; start forging manually", 0, function(m, dt)
     local f = find(root(), "ForgeMinigame", true)
     local field = find(f, "Field", true)
     if not visible(field) then resetForge(); status(m,"Waiting for forge"); return end
@@ -163,10 +169,14 @@ local forge = register("forge", "Adaptive Forge", "Start forging manually", 0, f
                 if d ~= a.lastD then
                     a.lastD=d
                     if d>74 and d<192.39 then
+                        -- A ring reused or reset must not inherit the previous timing fit.
+                        if #a.samples>0 and d>a.samples[#a.samples].d then
+                            a.samples={}; a.due=nil; a.speed=nil; a.residual=nil
+                        end
                         table.insert(a.samples,{d=d,t=now})
                         if #a.samples>6 then table.remove(a.samples,1) end
-                        local due,speed=fit(a.samples)
-                        if due then a.due,a.speed=due,speed end
+                        local due,speed,residual=fit(a.samples)
+                        if due then a.due,a.speed,a.residual=due,speed,residual end
                     end
                 end
                 if idx < best then target={b=b,a=a,d=d}; best=idx end
@@ -175,12 +185,26 @@ local forge = register("forge", "Adaptive Forge", "Start forging manually", 0, f
     end
     if not target then status(m,"Waiting for circle"); return end
     local a=target.a
-    status(m,string.format("Spot %d | %.0f u/s",best,a.speed or 0))
-    if now-forgeLast<0.051 or now-a.lastTry<0.065 then return end
-    local lead=math.clamp(dt*0.25,0,0.015)
-    if target.d<=74.001 or (a.due and a.due-now<=lead) then
-        a.lastTry=now
-        if emit(m,target.b,true) then forgeLast=now end
+    status(m,string.format("PERFECT target | Spot %d",best))
+    local dispatchNow=os.clock()
+    if dispatchNow-forgeLast<0.051 or dispatchNow-a.lastTry<0.065 then return end
+    -- At ordinary FPS, the closest available frame is within half a frame of zero.
+    -- Use both the regression and the latest actual ring position; avoid early hits
+    -- when the fit is noisy, and fall back to the real 74px ring on poor samples.
+    local frame=math.clamp(tonumber(dt) or 1/60,1/240,0.10)
+    local lead=math.min(frame*0.5,0.025)
+    local ready=target.d<=74.001
+    if not ready and #a.samples>=3 and a.due and a.speed and a.residual then
+        local fromLatest=now+(target.d-74)/a.speed
+        local uncertainty=a.residual/a.speed
+        if uncertainty<=frame*0.35 and math.abs(a.due-fromLatest)<=frame*0.5 then
+            local center=(a.due+fromLatest)*0.5
+            ready=center-dispatchNow<=lead
+        end
+    end
+    if ready then
+        a.lastTry=dispatchNow
+        if emit(m,target.b,true) then forgeLast=dispatchNow end
     end
 end,resetForge)
 -- 2. PRESENTS. Passive outside events, priority during Blizzard / Present Storm.
@@ -2806,7 +2830,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.8: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.9: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -3058,6 +3082,8 @@ do
         ["Selected auto-sell ores"]="Выбранные руды автопродажи",
         ["Queue limit: 100 orders"]="Лимит: 100 заказов",
         ["Start forging manually"]="Запусти ковку вручную",
+        ["Aim for PERFECT; start forging manually"]="Цель: PERFECT; начни ковку вручную",
+        ["PERFECT target"]="Цель: PERFECT",
         ["Native Auto Blacksmith"]="Встроенный автокузнец",
         ["2. Recipe / calculator"]="2. Рецепт и калькулятор",
         ["Build calculator error"]="Ошибка расчёта билда",
@@ -3648,7 +3674,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.8  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.9  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4305,7 +4331,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.8  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.9  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -4499,7 +4525,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.8] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.9] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
