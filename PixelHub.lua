@@ -1,4 +1,4 @@
--- PIXEL HUB v3.15 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.16 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -2043,6 +2043,21 @@ do
             if not safe and not a.resolved then nativeHalt(m,why); return end
             if Minigame.active or inForge() then
                 a.lastActivity=os.clock()
+                if isCodex then
+                    -- Single-craft mode presents an accuracy summary before the
+                    -- FORGED! popup. CONTINUE invokes the game's own close/result
+                    -- callback and is required to clear Minigame.active.
+                    local overlay=find(root(),"ForgeMinigame",true)
+                    local b=visible(overlay) and byText(overlay,"CONTINUE")
+                    if b then
+                        if a.continueButton~=b and os.clock()-(a.continueTry or -math.huge)>=0.5 then
+                            a.continueTry=os.clock()
+                            if emit(m,b) then a.continueButton=b end
+                        end
+                        status(m,"Codex: continuing forge result")
+                        return
+                    end
+                end
                 status(m,isCodex and ("Codex crafting: "..Items.ById[a.order.codexId].name) or ("Native AUTO: "..Items.Types[a.order.kind].name.." / "..a.order.quality))
                 return
             end
@@ -2610,11 +2625,12 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.15: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.16: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["Codex: continuing forge result"]="Кодекс: подтверждение результата ковки",
         ["Auto Codex Forge"]="Автоковка кодекса",
         ["Craft undiscovered gear; ignore rarity and stats"]="Кует недостающие предметы без учёта качества",
         ["Waiting for gear codex"]="Ожидание кодекса экипировки",
@@ -3444,7 +3460,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.15  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.16  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -3922,7 +3938,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.15  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.16  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -4122,7 +4138,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.15] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.16] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
