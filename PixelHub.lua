@@ -1,4 +1,4 @@
--- PIXEL HUB v3.14 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.15 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -96,7 +96,7 @@ local function register(id, title, description, interval, step, reset)
     return m
 end
 local function emit(m, b, inputBegan)
-    if not hub.alive or (not m.enabled and not (m.id=="forge" and hub.smithControlsForge and hub.smithControlsForge())) or not visible(b) then return false end
+    if not hub.alive or (not m.enabled and not (m.id=="codexforge" and m.cleanup) and not (m.id=="forge" and hub.smithControlsForge and hub.smithControlsForge())) or not visible(b) then return false end
     local ok, err = pcall(function()
         if inputBegan then
             firesignal(b.InputBegan, {UserInputState=Enum.UserInputState.Begin, UserInputType=Enum.UserInputType.Touch})
@@ -541,7 +541,7 @@ do
         local a=Q and Q.nativePending
         data.queues={brew=hub.queue or {},forge=Q and Q.queue or {}}
         data.queueHold=V.queueHold or {}
-        data.queueInFlight={brew=V.brewInFlight==true,forge=a~=nil and not a.recorded and Q.queue[1]==a.order or false}
+        data.queueInFlight={brew=V.brewInFlight==true,forge=a~=nil and not a.recorded and (a.order.codexId~=nil or Q.queue[1]==a.order) or false}
         local sig=stable(data); local now=os.clock()
         if not force and sig==V.lastSignature and (V.lastDiskOK or now-(V.lastWriteAt or 0)<15 or type(writefile)~="function") then return V.lastDiskOK end
         data.revision=(V.revision or 0)+1
@@ -1793,9 +1793,58 @@ do
     -- Migrate an unfinished classic order left by an old same-session Hub.
     if Q.pending then hub.v3.queueHold.forge=true; Q.pending=nil end
     local nativePending,nPrepared,nVerify,nSetup=Q.nativePending,nil,nil,nil
-    local nativeMode
+    local nativeMode,codexMode,codexOrder
+    local Codex=require(shared.Codex)
+    local gearPage=Codex.PageById.gear
+    local function codexSeen(s,id)
+        return s and s.codex and s.codex.gear and s.codex.gear[id]==true
+    end
+    local function pendingOwner()
+        return nativePending and (nativePending.order.codexId and codexMode or nativeMode)
+    end
+    -- Build a single candidate from the real codex, not inventory or rarity.
+    -- The game's odds table is centered on the target's preferred ore count.
+    local function codexPlan(s)
+        if not s or type(s.materials)~="table" or not s.codex or type(s.codex.gear)~="table" or not gearPage then
+            return nil,"Waiting for gear codex"
+        end
+        local discovered,total=Codex.count(s,gearPage)
+        if discovered>=total then return nil,"Gear codex complete" end
+        local unlocked,affordable=0,0
+        for _,id in ipairs(gearPage.ids) do
+            local d=Items.ById[id]
+            if not codexSeen(s,id) and d and d.material and category[d.type] and F.MetalTier[d.material]
+                and d.tier<=(s.forgeLevel or 0) and (category[d.type]~="accessory" or d.tier>=F.AccessoryTier) then
+                unlocked=unlocked+1
+                local own=math.max(0,math.floor(s.materials[d.material] or 0))
+                local preferred
+                for _,k in ipairs(F.Kinds[category[d.type]]) do if k[1]==d.type then preferred=k[2]; break end end
+                if preferred and own>0 then
+                    local n=math.min(F.MaxOres,math.max(F.MinOres,preferred))
+                    local ores
+                    if own>=F.MinOres then
+                        ores={[d.material]=math.min(n,own)}
+                    elseif d.material~="stone" and (s.materials.stone or 0)>=F.MinOres-own then
+                        -- Stone is a valid filler; evaluate() verifies the intended metal.
+                        local count=math.min(n,own+math.floor(s.materials.stone or 0))
+                        ores={[d.material]=own,stone=count-own}
+                    end
+                    local result=ores and F.evaluate(ores)
+                    if result and result.metal==d.material and result.tier==d.tier then
+                        affordable=affordable+1
+                        return {kind=d.type,quality=nil,accuracy=0,ores=ores,codexId=id},
+                            "Codex "..discovered.."/"..total.." | "..d.name
+                    end
+                end
+            end
+        end
+        if unlocked==0 then return nil,"Codex: upgrade forge level / unavailable gear" end
+        return nil,"Codex: waiting for ore"
+    end
     local function nativeSellSafe(q,s)
         if type(s.forge)~="table" then return false,"Waiting for native forge state" end
+        -- Codex only checks discovery; never change the user's native SELL options.
+        if q.codexId then return true end
         local want=quality(q.quality)
         if not want then return false,"Unknown target quality" end
         for id,sell in pairs(s.forge.sell or {}) do
@@ -1807,18 +1856,21 @@ do
     end
     local function nativeCheck(q,s)
         if not q or not s or not s.materials then return false,"Waiting for recipe / inventory" end
-        if q.quality~="Rare" and q.quality~="Epic" and q.quality~="Legendary" and q.quality~="Mythic" then
-            return false,"Native AUTO supports Rare / Epic / Legendary / Mythic"
+        if q.codexId then
+            if not gearPage.set[q.codexId] or codexSeen(s,q.codexId) then return false,"Codex target already discovered" end
+        else
+            if q.quality~="Rare" and q.quality~="Epic" and q.quality~="Legendary" and q.quality~="Mythic" then
+                return false,"Native AUTO supports Rare / Epic / Legendary / Mythic"
+            end
+            local possible=false
+            for _,g in ipairs(F.Grades) do if g.min*100+0.00001>=q.accuracy then possible=true end end
+            if not possible then return false,"Native AUTO: accuracy above highest grade is unverifiable" end
         end
-        -- AUTO skips the exact accuracy screen. Only a grade can prove its lower bound.
-        local possible=false
-        for _,g in ipairs(F.Grades) do if g.min*100+0.00001>=q.accuracy then possible=true end end
-        if not possible then return false,"Native AUTO: accuracy above highest grade is unverifiable" end
         local safe,why=nativeSellSafe(q,s); if not safe then return false,why end
         local result,err=F.evaluate(q.ores); if not result then return false,err end
         if not result.tier or result.tier>(s.forgeLevel or 0) then return false,"Forge level too low" end
         if category[q.kind]=="accessory" and result.tier<F.AccessoryTier then return false,"Jewelry needs Silver+" end
-        if not Items.ById[result.metal.."_"..q.kind] then return false,"Invalid item" end
+        if not Items.ById[result.metal.."_"..q.kind] or (q.codexId and result.metal.."_"..q.kind~=q.codexId) then return false,"Invalid item" end
         for id,n in pairs(q.ores) do
             if hub.v3.materialCount(s,id)<n then return false,"Need "..Materials.ById[id].name.." x"..(n-hub.v3.materialCount(s,id)) end
         end
@@ -1826,14 +1878,19 @@ do
     end
     local function nativeHalt(m,msg)
         if nativePending then Minigame.stopped=true; nativePending.stopRequested=true end
-        m.enabled=false; status(m,msg)
+        m.enabled=false; m.cleanup=false; status(m,msg)
+        if m.id=="codexforge" and nativePending and nativePending.order.codexId then
+            hub.v3.queueHold.forge=true; hub.v3.queueChanged()
+        end
     end
     local function nativeRelease()
-        nativePending=nil; Q.nativePending=nil; nPrepared=nil; nVerify=nil; nSetup=nil
+        nativePending=nil; Q.nativePending=nil; nPrepared=nil; nVerify=nil; nSetup=nil; codexOrder=nil
+        if codexMode then codexMode.cleanup=false end
         hub.raceAfterSmith=true; hub.v3.queueChanged()
     end
     hub.nativeCraftBusy=function()
-        return nativePending~=nil and (nativeMode and nativeMode.enabled or Minigame.active or inForge()
+        local owner=pendingOwner()
+        return nativePending~=nil and ((owner and (owner.enabled or owner.cleanup)) or Minigame.active or inForge()
             or (not nativePending.resolved and os.clock()-(nativePending.lastActivity or nativePending.started)<2))
     end
     hub.nativeStop=function()
@@ -1843,14 +1900,26 @@ do
         end
     end
     hub.smithControlsForge=function()
-        return (nativePending~=nil and nativeMode and nativeMode.enabled) or false
+        local owner=pendingOwner()
+        return nativePending~=nil and owner and (owner.enabled or owner.cleanup) or false
     end
     hub.smithWantsPage=function()
         local s=Store.state
-        if not s or not s.materials or not nativeMode or not nativeMode.enabled then return false end
-        return nativePending~=nil or nSetup~=nil or (Q.queue[1]~=nil and nativeCheck(Q.queue[1],s)==true)
+        if not s or not s.materials then return false end
+        if nativePending then return false end
+        if codexMode and codexMode.enabled then
+            return nSetup~=nil or (codexOrder~=nil and nativeCheck(codexOrder,s)==true)
+        end
+        if not nativeMode or not nativeMode.enabled then return false end
+        return nSetup~=nil or (Q.queue[1]~=nil and nativeCheck(Q.queue[1],s)==true)
     end
     hub.smithPending=function() return nativePending~=nil end
+    hub.forgeModeConflict=function(id)
+        local other=id=="codexforge" and nativeMode or codexMode
+        local owner=pendingOwner()
+        return (other and (other.enabled or other.busy or other.cleanup)) or (owner and owner.id~=id) or false
+    end
+    hub.codexCleanup=function() return nativePending~=nil and nativePending.order.codexId~=nil end
     -- v2.14: drive the native AUTO loop; inspect only its final result, then refill
     -- the same FIFO order if its item type/grade is wrong. Never modify SELL toggles.
     local function nativeAutoButton(p)
@@ -1902,6 +1971,22 @@ do
         end
         local q=a.order
         hub.v3.forgeResult(a,r.quality)
+        if q.codexId then
+            -- Every successful craft is evaluated against the current codex, even
+            -- if its random item type was not the selected one. No quality filter,
+            -- stat test, locking, or manual queue mutation.
+            if not codexSeen(s,r.def.id) then
+                if os.clock()-a.resultAt>15 then nativeHalt(m,"Codex discovery unconfirmed; review result")
+                else status(m,"Waiting for codex confirmation") end
+                return
+            end
+            a.resolved=true; a.matched=codexSeen(s,q.codexId); a.recorded=true
+            a.resultName=r.def.name
+            hub.v3.queueChanged()
+            if closeResult(m,pop) then a.closeAt=os.clock() end
+            status(m,a.matched and "Codex discovery confirmed" or "Codex: retry missing item")
+            return
+        end
         local qualityOK=quality(r.quality)>=quality(q.quality)
         local gradeOK=q.accuracy==0 or (r.lower~=nil and r.lower+0.00001>=q.accuracy)
         local match=r.def.type==q.kind and qualityOK and gradeOK
@@ -1947,16 +2032,18 @@ do
         if closeResult(m,pop) then a.closeAt=os.clock() end
         status(m,match and "Native order complete / locked" or ("Retry: "..r.def.name.." / "..r.quality..(r.grade and " / "..r.grade or "")))
     end
-    nativeMode=register("smithnative","Native Auto Blacksmith","Native AUTO + SELL; refill FIFO orders",0.06,function(m)
+    local function smithStep(m)
+        local isCodex=m.id=="codexforge"
         local s=Store.state
         if not s or not s.items or not s.materials then status(m,"Waiting for inventory"); return end
         if nativePending then
+            if pendingOwner()~=m then status(m,"Other forge mode is active"); return end
             local a=nativePending
             local safe,why=nativeSellSafe(a.order,s)
             if not safe and not a.resolved then nativeHalt(m,why); return end
             if Minigame.active or inForge() then
                 a.lastActivity=os.clock()
-                status(m,"Native AUTO: "..Items.Types[a.order.kind].name.." / "..a.order.quality)
+                status(m,isCodex and ("Codex crafting: "..Items.ById[a.order.codexId].name) or ("Native AUTO: "..Items.Types[a.order.kind].name.." / "..a.order.quality))
                 return
             end
             local pop=modal()
@@ -1966,7 +2053,8 @@ do
                 local stop=Minigame.stopped and not a.resumeRequested
                 local matched=a.matched
                 nativeRelease()
-                if stop then m.enabled=false; status(m,"Native AUTO stopped; enable to resume")
+                if isCodex then status(m,m.enabled and (matched and "Codex discovery confirmed" or "Codex: retry missing item") or "Off")
+                elseif stop then m.enabled=false; status(m,"Native AUTO stopped; enable to resume")
                 else status(m,matched and "Order complete / locked" or "Refilling same recipe") end
                 return
             end
@@ -1977,10 +2065,23 @@ do
             else status(m,"Waiting for native repeat / final result") end
             return
         end
-        local q=Q.queue[1]
+        if not m.enabled then m.cleanup=false; return end
+        if hub.forgeModeConflict(m.id) then status(m,"Other forge mode is active"); return end
+        local q
+        if isCodex then
+            if not codexOrder then
+                local why
+                codexOrder,why=codexPlan(s)
+                if not codexOrder then status(m,why); return end
+            end
+            q=codexOrder
+        else q=Q.queue[1] end
         if not q then status(m,"Queue empty"); return end
         local good,result=nativeCheck(q,s)
-        if not good then status(m,result); return end
+        if not good then
+            if isCodex and not nSetup then codexOrder=nil; nPrepared=nil; nVerify=nil end
+            status(m,result); return
+        end
         if Minigame.active or inForge() or inRace() then status(m,"Waiting for free interface"); return end
         local p=page(); local pop=modal()
         if nSetup then
@@ -1994,9 +2095,9 @@ do
                 end
                 nSetup.pop=pop
                 if not nSetup.selected then
-                    local b=byText(pop,q.quality:upper())
+                    local b=byText(pop,isCodex and "OFF" or q.quality:upper())
                     if b and emit(m,b) then nSetup.selected=true end
-                    status(m,"Setting native AUTO: "..q.quality); return
+                    status(m,isCodex and "Codex: single craft mode" or ("Setting native AUTO: "..q.quality)); return
                 end
                 local b=buttonBy(pop,function(o) return o:GetAttribute("Skin")=="close" end)
                 if b and emit(m,b) then nSetup.phase="closing" end
@@ -2006,7 +2107,8 @@ do
         if pop or not p then status(m,"Waiting for unobstructed Forge page"); return end
         local auto=nativeAutoButton(p)
         if not auto then status(m,"Native AUTO button unavailable"); return end
-        if auto.Text~="AUTO: "..q.quality:upper() then
+        local desiredAuto=isCodex and "AUTO" or ("AUTO: "..q.quality:upper())
+        if auto.Text~=desiredAuto then
             if emit(m,auto) then nSetup={order=q,at=os.clock(),phase="opening"} end
             return
         end
@@ -2057,11 +2159,18 @@ do
         hub.v3.queueChanged()
         hub.v3.forgeStats.starts=hub.v3.forgeStats.starts+1
         if not emit(m,b) then nativeRelease(); nativeHalt(m,"Native craft start failed"); hub.v3.queueChanged()
-        else status(m,"Native AUTO started / "..q.quality) end
-    end,function()
+        else status(m,isCodex and ("Codex crafting: "..Items.ById[q.codexId].name) or ("Native AUTO started / "..q.quality)) end
+    end
+    nativeMode=register("smithnative","Native Auto Blacksmith","Native AUTO + SELL; refill FIFO orders",0.06,smithStep,function()
         nPrepared=nil; nVerify=nil; nSetup=nil
-        if nativeMode and not nativeMode.enabled then hub.nativeStop()
-        elseif nativePending then nativePending.resumeRequested=true end
+        if nativeMode and not nativeMode.enabled then
+            if pendingOwner()==nativeMode then hub.nativeStop() end
+        elseif pendingOwner()==nativeMode then nativePending.resumeRequested=true end
+    end)
+    codexMode=register("codexforge","Auto Codex Forge","Craft undiscovered gear; ignore rarity and stats",0.06,smithStep,function()
+        if pendingOwner()~=codexMode then
+            codexOrder=nil; nPrepared=nil; nVerify=nil; nSetup=nil
+        end
     end)
     hub.smithAdd=function(kind,qual,acc,ores,minStat,minValue)
         if not category[kind] or not quality(qual) or type(acc)~="number" or acc~=acc or acc<0 or acc>100 then return false,"Invalid target" end
@@ -2080,7 +2189,7 @@ do
     -- Release interrupted native tracking only after explicit Settings review.
     hub.acknowledgeNative=function()
         if not nativePending then return true end
-        if nativeMode.enabled or nativeMode.busy or Minigame.active or inForge() or hub.nativeCraftBusy() then return false end
+        if nativeMode.enabled or nativeMode.busy or codexMode.enabled or codexMode.busy or codexMode.cleanup or Minigame.active or inForge() or hub.nativeCraftBusy() then return false end
         if os.clock()-(nativePending.lastActivity or nativePending.started)<3 or modal() then return false end
         hub.nativeStop(); nativeRelease()
         return true
@@ -2497,15 +2606,31 @@ do
         end
     end
     function V.blockedQueue(id)
-        return (V.queueHold.forge and (id=="smithnative"))
+        return (V.queueHold.forge and (id=="smithnative" or id=="codexforge"))
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.14: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.15: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["Auto Codex Forge"]="Автоковка кодекса",
+        ["Craft undiscovered gear; ignore rarity and stats"]="Кует недостающие предметы без учёта качества",
+        ["Waiting for gear codex"]="Ожидание кодекса экипировки",
+        ["Gear codex complete"]="Кодекс экипировки заполнен",
+        ["Codex: upgrade forge level / unavailable gear"]="Кодекс: нужен уровень кузницы",
+        ["Codex: waiting for ore"]="Кодекс: ожидание руды",
+        ["Codex target already discovered"]="Предмет уже открыт",
+        ["Codex discovery unconfirmed; review result"]="Открытие не подтверждено; проверь результат",
+        ["Waiting for codex confirmation"]="Ожидание записи в кодексе",
+        ["Codex discovery confirmed"]="Предмет открыт в кодексе",
+        ["Codex: retry missing item"]="Кодекс: повтор ковки",
+        ["Other forge mode is active"]="Другой режим ковки активен",
+        ["Codex crafting"]="Кодекс: ковка",
+        ["Codex: single craft mode"]="Кодекс: одиночная ковка",
+        ["Stop other forge mode first"]="Сначала отключи другой режим ковки",
+        ["Codex"]="Кодекс",
         ["Coin Potion Auto-Sell"]="Автопродажа с зельем монет",
         ["Native auto-sell only while Midas Tonic is active"]="Продажа только при действующем зелье монет",
         ["Active: coin potion"]="Активно: зелье монет",
@@ -3296,9 +3421,9 @@ do
 end
 
 local function buildHubUI()
-local groups={Events={"race","gifts","meteors","boss","boost","shopboost","lode","blast","ads","greg"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smithnative"},Raids={"raiddodge","raidstrike","raidrevive","raidrepeat"}}
+local groups={Events={"race","gifts","meteors","boss","boost","shopboost","lode","blast","ads","greg"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smithnative","codexforge"},Raids={"raiddodge","raidstrike","raidrevive","raidrepeat"}}
 local tabs={"Mining","Forge","Events","Alchemy","Raids","Settings"}
-local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smithnative","ads","raiddodge","raidstrike","raidrevive","raidrepeat","smartbrew","greg"}
+local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smithnative","codexforge","ads","raiddodge","raidstrike","raidrevive","raidrepeat","smartbrew","greg"}
 local C={bg=Color3.fromRGB(19,22,28),card=Color3.fromRGB(32,37,46),text=Color3.fromRGB(240,243,248),muted=Color3.fromRGB(147,159,175),accent=Color3.fromRGB(255,154,66),on=Color3.fromRGB(34,150,108),off=Color3.fromRGB(60,68,82)}
 local function new(class,parent,props)
     local o=Instance.new(class)
@@ -3319,11 +3444,11 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.14  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.15  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
-local summary=label(body,"0 / 23 active",14,0,180,25,12,C.muted,true)
+local summary=label(body,"0 / 24 active",14,0,180,25,12,C.muted,true)
 local pages,tabButtons,rows={},{},{}
 local selected="Mining"
 local function switch(name)
@@ -3341,7 +3466,11 @@ end
 local function toggle(m,value)
     if m.enabled==value then return end
     if value and hub.v3.blockedQueue(m.id) then status(m,"Interrupted order: review queues in Settings"); return end
+    if value and (m.id=="smithnative" or m.id=="codexforge") and hub.forgeModeConflict(m.id) then
+        status(m,"Stop other forge mode first"); return
+    end
     m.enabled=value; m.generation=m.generation+1; m.next=0
+    if m.id=="codexforge" then m.cleanup=not value and hub.codexCleanup() or false end
     if m.id=="autosell" then m.cleanup=not value and (m.owns==true or m.sellPending~=nil) end
     if m.reset then m.reset() end
     m.status=value and (m.id=="forge" and "Waiting for forge" or "Waiting...") or "Off"
@@ -3697,7 +3826,7 @@ do
     V.updateSaveLabel=function() saved.Text=V.saveMessage.."\n"..V.queueNotice() end
     connect(save.Activated,function() V.save(true); V.updateSaveLabel() end)
     connect(restore.Activated,function()
-        if hub.modules.smithnative.enabled or hub.modules.smithnative.busy or hub.nativeCraftBusy() or V.brewInFlight or hub.modules.brew.busy then
+        if hub.modules.smithnative.enabled or hub.modules.smithnative.busy or hub.modules.codexforge.enabled or hub.modules.codexforge.busy or hub.modules.codexforge.cleanup or hub.nativeCraftBusy() or V.brewInFlight or hub.modules.brew.busy then
             saved.Text="Stop forge / brew before review"; return
         end
         if hub.smithPending() and not hub.acknowledgeNative() then
@@ -3720,7 +3849,7 @@ do
     end)
     connect(applySwitch.Activated,function()
         local d=V.switchProfiles[switchProfile]; if type(d)~="table" then switchMsg.Text="Capture a profile first"; return end
-        if hub.smithPending() or hub.modules.smithnative.busy or hub.modules.autosell.owns or hub.modules.autosell.busy or hub.modules.brew.busy then switchMsg.Text="Finish active work / restore auto-sell first"; return end
+        if hub.smithPending() or hub.modules.smithnative.busy or hub.modules.codexforge.busy or hub.modules.codexforge.cleanup or hub.modules.autosell.owns or hub.modules.autosell.busy or hub.modules.brew.busy then switchMsg.Text="Finish active work / restore auto-sell first"; return end
         for _,id in ipairs(order) do toggle(hub.modules[id],false) end
         for _,id in ipairs(order) do if d[id]==true then toggle(hub.modules[id],true) end end
         switchMsg.Text="Applied "..switchProfile.."; verify active switches"
@@ -3793,7 +3922,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.14  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.15  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -3834,8 +3963,8 @@ function hub.Stop()
         warn("[Pixel Hub] Restoring native auto-sell. Close again after status Off.")
         return false
     end
-    if hub.modules.smithnative.busy or hub.nativeCraftBusy() then
-        toggle(hub.modules.smithnative,false); hub.nativeStop()
+    if hub.modules.smithnative.busy or hub.modules.codexforge.busy or hub.nativeCraftBusy() then
+        toggle(hub.modules.smithnative,false); toggle(hub.modules.codexforge,false); hub.nativeStop()
         warn("[Pixel Hub] Stopping native AUTO. Close again after current craft ends.")
         return false
     end
@@ -3861,7 +3990,7 @@ local function run(m,dt)
     if not coinSell and not liveForge and (raidRoot() or (hub.raidReplayPending and hub.raidReplayPending())) and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for raid"); return end
     end
-    if not coinSell and m.id~="forge" and m.id~="smithnative" and m.id~="race" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending and (inForge() or inRace() or hub.nativeCraftBusy()) then
+    if not coinSell and m.id~="forge" and m.id~="smithnative" and m.id~="codexforge" and m.id~="race" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending and (inForge() or inRace() or hub.nativeCraftBusy()) then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for minigame"); return end
     end
     m.busy=true
@@ -3869,7 +3998,10 @@ local function run(m,dt)
     m.busy=false
     if not ok then
         m.enabled=false
-        if m.id=="smithnative" then hub.nativeStop() end
+        if m.id=="smithnative" or m.id=="codexforge" then
+            hub.nativeStop()
+            if m.id=="codexforge" then m.cleanup=false; if hub.codexCleanup() then hub.v3.queueHold.forge=true; hub.v3.queueChanged() end end
+        end
         if m.batchPending then m.batchPending=nil; if hub.mineTransaction==m then hub.mineTransaction=nil end; Econ.markBatch(m,true) end
         hub.v3.log(m.id,err); m.status="Error: "..tostring(err); warn("[Pixel Hub] "..m.id..": "..tostring(err))
     end
@@ -3990,7 +4122,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.14] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.15] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
