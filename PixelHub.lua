@@ -1,4 +1,4 @@
--- PIXEL HUB v3.12 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.13 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -2463,7 +2463,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.12: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.13: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -2996,7 +2996,6 @@ do
         ["English"]="English",
         ["Русский"]="Русский",
         ["Unknown"]="Неизвестно",
-        ["ALL OFF"]="ВЫКЛ. ВСЁ",
         ["Balance"]="Баланс",
         ["Missing"]="Не хватает",
         ["Payback"]="Окупаемость",
@@ -3270,12 +3269,11 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.12  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.13  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
 local summary=label(body,"0 / 22 active",14,0,180,25,12,C.muted,true)
-local allOff=btn(body,"ALL OFF",238,0,78,25,C.off)
 local pages,tabButtons,rows={},{},{}
 local selected="Mining"
 local function switch(name)
@@ -3730,7 +3728,6 @@ do
     V.queueChanged()
     if V.updateSaveLabel then V.updateSaveLabel() end
 end
-connect(allOff.Activated,function() for _,m in pairs(hub.modules) do toggle(m,false) end end)
 local collapsed=false
 local function fitHub()
     local cam=workspace.CurrentCamera
@@ -3746,7 +3743,7 @@ local function fitHub()
     local cx=math.clamp(x,0,math.max(0,w-330*factor))
     local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.12  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
+    layoutLabel.Text="v3.13  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
@@ -3942,7 +3939,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.12] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.13] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
