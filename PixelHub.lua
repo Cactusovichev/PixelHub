@@ -1,11 +1,15 @@
--- PIXEL HUB v3.19 | Client build 2026-12-17 16:16:34
+-- PIXEL HUB v3.20 | Client build 2026-12-17 16:16:34
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
 local RS = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
-local env = getgenv()
+local env = _G
+if type(getgenv)=="function" then
+    local ok,value=pcall(getgenv)
+    if ok and type(value)=="table" then env=value end
+end
 if env.PixelHub and env.PixelHub.Stop then
     local ok,result=pcall(env.PixelHub.Stop)
     if not ok or result==false then warn("[Pixel Hub] Close previous hub after cleanup before restarting"); return end
@@ -17,10 +21,11 @@ if env.PixelAutoForge then
 end
 if type(env.PixelGiftStop)=="function" then pcall(env.PixelGiftStop); env.PixelGiftStop=nil end
 if type(env.PixelForgeStop)=="function" then pcall(env.PixelForgeStop); env.PixelForgeStop=nil end
-if type(firesignal) ~= "function" then warn("[Pixel Hub] firesignal unavailable") return end
+
 local old = pg:FindFirstChild("PixelHubGUI")
 if old then old:Destroy() end
-local hub = {alive = true, modules = {}, connections = {}}
+local hub = {alive = true, modules = {}, connections = {},
+    capabilities={signals=type(firesignal)=="function",disk=type(readfile)=="function" and type(writefile)=="function"}}
 env.PixelHub = hub
 local function connect(signal, callback)
     local c = signal:Connect(callback)
@@ -92,11 +97,16 @@ local function status(m, msg) m.status = msg end
 local function register(id, title, description, interval, step, reset)
     local m = {id=id, title=title, description=description, interval=interval, step=step,
         reset=reset, enabled=false, status="Off", count=0, next=0, busy=false, generation=0}
+    local uiModules={forge=true,gifts=true,meteors=true,race=true,boss=true,boost=true,shopboost=true,
+        lode=true,blast=true,smithnative=true,codexforge=true,ads=true,raiddodge=true,raidstrike=true,raidrevive=true,raidrepeat=true}
+    m.requiresSignals=uiModules[id]==true
+    if m.requiresSignals and not hub.capabilities.signals then m.status="Executor: signal input unavailable" end
     hub.modules[id] = m
     return m
 end
 local function emit(m, b, inputBegan)
     if not hub.alive or (not m.enabled and not (m.id=="codexforge" and (m.cleanup or m.assist)) and not (m.id=="forge" and hub.smithControlsForge and hub.smithControlsForge())) or not visible(b) then return false end
+    if not hub.capabilities.signals then status(m,"Executor: signal input unavailable"); return false end
     local ok, err = pcall(function()
         if inputBegan then
             firesignal(b.InputBegan, {UserInputState=Enum.UserInputState.Begin, UserInputType=Enum.UserInputType.Touch})
@@ -2146,7 +2156,7 @@ do
     hub.syncGregForge=function(s)
         local m=codexMode
         if not m then return end
-        local need=not hub.v3.closing and hub.gregGradeNeeded(s)
+        local need=hub.capabilities.signals and not hub.v3.closing and hub.gregGradeNeeded(s)
         if not need then m.gregHalted=false end
         if m.gregHalted or hub.v3.queueHold.forge then need=false end
         if need and not m.assist then
@@ -2861,6 +2871,7 @@ do
 end
 
 local function navigation()
+    if not hub.capabilities.signals then return end
     if hub.raidReplayPending and hub.raidReplayPending() then return end
     if not hub.alive or not Store.state or inForge() or inRace() or raidRoot() or (hub.v3.siegeActive and hub.v3.siegeActive()) then return end
     if not Store.state.tutorialDone then return end
@@ -2952,7 +2963,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.19: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.20: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -3081,6 +3092,9 @@ do
         ["Native AUTO + SELL; refill FIFO orders"]="Игровые AUTO и SELL; повтор рецепта",
         ["Team combo excluded from personal DPS."]="Командное комбо не входит в личный DPS.",
         ["Memory only: executor has no writefile"]="Только память: нет writefile",
+        ["Executor: signal input unavailable"]="Исполнитель не поддерживает сигналы",
+        ["Signal input"]="Сигналы ввода",
+        ["Input"]="Управление",
         ["No recurring cash / no affordable gain"]="Нет регулярного дохода или доступного прироста",
         ["Board animation stuck; reopen Dig Site"]="Анимация зависла; открой раскопки",
         ["Abandoned tracking; new gear protected"]="Отслеживание сброшено; вещи защищены",
@@ -3812,12 +3826,15 @@ local function btn(p,t,x,y,w,h,col)
     corner(b,9); return b
 end
 local gui=new("ScreenGui",pg,{Name="PixelHubGUI",ResetOnSpawn=false,DisplayOrder=120,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
+-- Respect platform safe areas, including notches and console overscan, when supported.
+pcall(function() gui.ScreenInsets=Enum.ScreenInsets.CoreUISafeInsets end)
+pcall(function() gui.ClipToDeviceSafeArea=true end)
 local main=new("Frame",gui,{Position=UDim2.fromOffset(12,65),Size=UDim2.fromOffset(330,510),BackgroundColor3=C.bg,BorderSizePixel=0,ClipsDescendants=true,Active=true})
 corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.19  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.20  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -3838,6 +3855,9 @@ for i,name in ipairs(tabs) do
 end
 local function toggle(m,value)
     if m.enabled==value then return end
+    if value and m.requiresSignals and not hub.capabilities.signals then
+        status(m,"Executor: signal input unavailable"); return
+    end
     if value and hub.v3.blockedQueue(m.id) then status(m,"Interrupted order: review queues in Settings"); return end
     if value and (m.id=="smithnative" or m.id=="codexforge") and hub.forgeModeConflict(m.id) then
         status(m,"Stop other forge mode first"); return
@@ -4229,9 +4249,9 @@ do
         switchMsg.Text="Applied "..switchProfile.."; verify active switches"
     end)
     fold(st,switches,"Saved switch profiles",3,false)
-    local diag=panel(st,220,4)
+    local diag=panel(st,265,4)
     label(diag,"Compatibility & recent errors",11,5,280,22,12,C.accent,true)
-    local diagText=textBlock(diag,"",11,32,280,179,11,C.muted)
+    local diagText=textBlock(diag,"",11,32,280,224,11,C.muted)
     fold(st,diag,"Diagnostics",4,false)
     if type(V.savedPotions)=="table" then for _,k in ipairs({"normal","rush","always"}) do if type(V.savedPotions[k])=="table" then for id,on in pairs(V.savedPotions[k]) do if Alchemy.ById[id] then hub.potions[k][id]=on==true end end end end end
     if type(V.savedRecipe)=="number" and Alchemy.Recipes[V.savedRecipe] then hub.selectedRecipe=V.savedRecipe end
@@ -4254,7 +4274,11 @@ do
             end
         elseif page=="Settings" and os.clock()-lastSlow>1 then
             local ok=type(Formula.heroStats)=="function" and type(V.F.evaluate)=="function" and type(Formula.shaftRate)=="function" and type(Winter.F.mining)=="function" and type(ArtIds.winter_present)=="string" and type(ArtIds.dig_lode)=="string"
-            local list={"Client modules: "..(ok and "available" or "MISSING API"),"State: "..(s.tutorialDone and "ready" or "tutorial / loading"),"Disk: "..(type(writefile)=="function" and "available" or "session only"),"Raid/Siege packet monitor: "..(find(find(RSStorage,"Remotes"),"Delve") and "present" or "missing")}
+            local list={"Client modules: "..(ok and "available" or "MISSING API"),"State: "..(s.tutorialDone and "ready" or "tutorial / loading"),
+                "Signal input: "..(hub.capabilities.signals and "available" or "unavailable"),
+                "Disk: "..(hub.capabilities.disk and "available" or "session only"),
+                "Input: "..(UIS.TouchEnabled and "Touch " or "")..(UIS.MouseEnabled and "Mouse " or "")..(UIS.GamepadEnabled and "Gamepad" or ""),
+                "Raid/Siege packet monitor: "..(find(find(RSStorage,"Remotes"),"Delve") and "present" or "missing")}
             for i=math.max(1,#V.logs-4),#V.logs do list[#list+1]=V.logs[i] end
             diagText.Text=table.concat(list,"\n"); lastSlow=os.clock()
         end
@@ -4282,46 +4306,70 @@ do
     if V.updateSaveLabel then V.updateSaveLabel() end
 end
 local collapsed=false
+local panelHeight=510
+local lastFit
+local dragging,start,pos,dragInput=false,nil,nil,nil
+local function bounds()
+    local v=gui.AbsoluteSize
+    if v.X<1 or v.Y<1 then
+        local cam=workspace.CurrentCamera
+        v=cam and cam.ViewportSize or Vector2.new(330,510)
+    end
+    return math.max(1,v.X),math.max(1,v.Y)
+end
+local function clampPosition(x,y)
+    local w,h=bounds()
+    return math.clamp(x,0,math.max(0,w-330*scale.Scale)),math.clamp(y,0,math.max(0,h-panelHeight*scale.Scale))
+end
 local function fitHub()
-    local cam=workspace.CurrentCamera
-    if not cam then return end
-    local v=cam.ViewportSize
-    local bounds=gui.AbsoluteSize
-    local w,h=bounds.X,bounds.Y
-    if w<1 or h<1 then w,h=v.X,v.Y end
-    local panelHeight=collapsed and 60 or 510
-    local factor=math.max(0.05,math.min(1,(w-12)/330,(h-12)/panelHeight))
-    scale.Scale=factor
-    local x=main.Position.X.Offset; local y=main.Position.Y.Offset
-    local cx=math.clamp(x,0,math.max(0,w-330*factor))
-    local cy=math.clamp(y,0,math.max(0,h-panelHeight*factor))
+    local w,h=bounds()
+    -- Keep controls legible on landscape phones. Shorten the scroll viewport
+    -- instead of shrinking the entire 510px interface to screen height.
+    local preferred=UIS.TouchEnabled and 1.10 or 1
+    local factor=math.max(.05,math.min(preferred,math.max(1,w-12)/330,math.max(1,h-12)/(collapsed and 60 or 238)))
+    local wanted=collapsed and 60 or math.min(510,math.max(238,math.floor(math.max(1,h-12)/factor)))
+    local key=table.concat({w,h,factor,wanted,tostring(collapsed),hub.layout.mode},":")
+    if lastFit~=key then
+        lastFit=key; panelHeight=wanted; scale.Scale=factor
+        main.Size=UDim2.fromOffset(330,panelHeight)
+        body.Size=UDim2.fromOffset(330,math.max(0,panelHeight-60))
+        for _,p in pairs(pages) do
+            p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
+        end
+        dragging=false; dragInput=nil
+        layoutLabel.Text="v3.20  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+    end
+    local x,y=main.Position.X.Offset,main.Position.Y.Offset
+    local cx,cy=clampPosition(x,y)
     if cx~=x or cy~=y then main.Position=UDim2.fromOffset(cx,cy) end
-    layoutLabel.Text="v3.19  /  "..hub.layout.mode.."  /  "..math.floor(v.X).."x"..math.floor(v.Y)
 end
 connect(collapse.Activated,function()
     collapsed=not collapsed; body.Visible=not collapsed
-    main.Size=UDim2.fromOffset(330,collapsed and 60 or 510); collapse.Text=collapsed and "+" or "-"
+    collapse.Text=collapsed and "+" or "-"
     fitHub()
 end)
-local dragging,start,pos,dragInput=false,nil,nil,nil
+-- Mouse and touch share the same position clamp. Ignore extra fingers and
+-- the two header buttons; release drag on rotation or lost window focus.
 connect(header.InputBegan,function(i)
-    if i.UserInputType==Enum.UserInputType.Touch or i.UserInputType==Enum.UserInputType.MouseButton1 then
-        dragging=true; start=i.Position; pos=Vector2.new(main.Position.X.Offset,main.Position.Y.Offset)
-        dragInput=i.UserInputType==Enum.UserInputType.Touch and i or nil
+    if dragging then return end
+    if i.UserInputType~=Enum.UserInputType.Touch and i.UserInputType~=Enum.UserInputType.MouseButton1 then return end
+    for _,b in ipairs({collapse,close}) do
+        local p,z=b.AbsolutePosition,b.AbsoluteSize
+        if i.Position.X>=p.X and i.Position.X<=p.X+z.X and i.Position.Y>=p.Y and i.Position.Y<=p.Y+z.Y then return end
     end
+    dragging=true; start=i.Position; pos=Vector2.new(main.Position.X.Offset,main.Position.Y.Offset)
+    dragInput=i.UserInputType==Enum.UserInputType.Touch and i or nil
 end)
 connect(UIS.InputChanged,function(i)
     if not dragging or not (i==dragInput or (not dragInput and i.UserInputType==Enum.UserInputType.MouseMovement)) then return end
-    local d=i.Position-start; local cam=workspace.CurrentCamera
-    if cam then
-        local v=gui.AbsoluteSize
-        if v.X<1 or v.Y<1 then v=cam.ViewportSize end
-        main.Position=UDim2.fromOffset(math.clamp(pos.X+d.X,0,math.max(0,v.X-330*scale.Scale)),math.clamp(pos.Y+d.Y,0,math.max(0,v.Y-(collapsed and 60 or 510)*scale.Scale)))
-    end
+    local d=i.Position-start
+    local x,y=clampPosition(pos.X+d.X,pos.Y+d.Y)
+    main.Position=UDim2.fromOffset(x,y)
 end)
 connect(UIS.InputEnded,function(i)
-    if i==dragInput or i.UserInputType==Enum.UserInputType.MouseButton1 then dragging=false end
+    if dragging and (i==dragInput or (not dragInput and i.UserInputType==Enum.UserInputType.MouseButton1)) then dragging=false; dragInput=nil end
 end)
+connect(UIS.WindowFocusReleased,function() dragging=false; dragInput=nil end)
 function hub.Stop()
     if not hub.alive then return end
     for _,id in ipairs({"mine","wintermine"}) do
@@ -4497,7 +4545,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.19] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.20] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
