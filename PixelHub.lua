@@ -1,4 +1,4 @@
--- PIXEL HUB v3.27 | Client build 2026-12-18 17:22:49
+-- PIXEL HUB v3.28 | Client build 2026-12-18 17:22:49
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -655,11 +655,15 @@ local function fmt(n)
 end
 -- All economic actions share a lock. Wait for a new state before acting again.
 local actionBusy, actionSnapshot, actionTime=false,nil,-math.huge
+local lastActionWasCapsule=false
 local function act(m,name,...)
     local owner=hub.mineTransaction
     if owner and owner~=m and owner.enabled and not hub.v3.dry then return nil end
     if not hub.alive or (not m.enabled and not m.cleanup and not (m.id=="questforge" and m.assist)) or actionBusy then return nil end
-    if os.clock()-actionTime<1 then return nil end
+    local fastCapsule=m.id=="snowcapsule" and name=="wSnowCapsule"
+    -- Only consecutive capsule requests skip the local one-second delay.
+    -- The shared lock, fresh-state requirement and server limits still apply.
+    if not (fastCapsule and lastActionWasCapsule) and os.clock()-actionTime<1 then return nil end
     if Store.state==actionSnapshot then
         if os.clock()-actionTime>=8 then status(m,"Waiting for fresh server state") end
         return nil
@@ -672,7 +676,7 @@ local function act(m,name,...)
         hub.v3.queueChanged()
     end
     local ok,res=pcall(Store.act,name,...)
-    actionBusy=false; actionTime=os.clock()
+    actionBusy=false; actionTime=os.clock(); lastActionWasCapsule=fastCapsule
     if not ok then hub.v3.log(m.id,tostring(res)); status(m,"Request failed: "..tostring(res)); return false end
     if res and res.ok then m.count=m.count+1; return true,res end
     -- A definitive refusal may not publish a new state. Do not deadlock all modules.
@@ -1943,7 +1947,7 @@ end)
 do
     local configModule=cfg:FindFirstChild("SnowCapsule")
     local capsule=configModule and require(configModule)
-    register("snowcapsule","Auto Snow Capsule","Open up to 10 capsules per request",0.15,function(m)
+    register("snowcapsule","Auto Snow Capsule","Open up to 10 capsules per request",0,function(m)
         local s=Store.state
         if not capsule then status(m,"Snow Capsule unavailable in this client"); return end
         if not s or not s.tutorialDone or not s.winter or not s.items then status(m,"Waiting for game state"); return end
@@ -3164,7 +3168,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.27: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.28: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -4048,7 +4052,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.27  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.28  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4537,7 +4541,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.27  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.28  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4770,7 +4774,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.27] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.28] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
