@@ -1,4 +1,4 @@
--- PIXEL HUB v3.30 | Client build 2026-12-18 17:22:49
+-- PIXEL HUB v3.31 | Client build 2026-12-19 00:35:38
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -727,6 +727,7 @@ local function closeOwned()
     return false
 end
 local function openPage(name)
+    if Nav.expedition then return false end
     if inForge() or inRace() or raidRoot() or modal() then return false end
     if not hub.layoutReady() then return false end
     if hub.pageReady(name) then return true end
@@ -1980,12 +1981,14 @@ do
             return
         end
         if os.clock()<(m.retryAt or 0) then return end
-        local due=s.winter.frostveilDue==true
+        if not Winter.active(Store.now()) and not s.winter.frostveilDue then status(m,"Snow Capsule unavailable: event ended"); return end
+        local due=s.winter.frostveilDue==true or m.frostveilReserved==true
         local ok,res
         if due then ok,res=act(m,"wSnowCapsule","claim")
         else ok,res=act(m,"wSnowCapsule","open",10) end
         if ok==nil then return end
         if ok then
+            m.frostveilReserved=not due and res and res.pending==true or false
             if due then m.count=math.max(0,m.count-1)
             else m.count=m.count+9 end
             status(m,due and "Frostveil claimed" or "Opening x10")
@@ -2009,6 +2012,7 @@ do
         if hub.smithPending and hub.smithPending() then return end
         if m.saleUID then
             if not s.items[m.saleUID] then m.saleUID=nil
+            elseif os.clock()-(m.saleAt or 0)>15 then m.enabled=false; status(m,"Sale unconfirmed; review inventory and enable again"); return
             else status(m,"Waiting for sale confirmation"); return end
         end
         if os.clock()<(m.retryAt or 0) then return end
@@ -2019,16 +2023,16 @@ do
             local r=q and R.Info[q.rarity]
             if r and type(r.index)=="number" and r.index<mythic.index and not it.lk and not worn[uid] then
                 local ok,res=act(m,"sellItem",uid)
-                if ok then m.saleUID=uid
+                if ok then m.saleUID=uid; m.saleAt=os.clock()
                 elseif ok==false then
-                    if not (res and res.ok==false and res.msg and res.msg~="Connection problem") then m.saleUID=uid end
+                    if not (res and res.ok==false and res.msg and res.msg~="Connection problem") then m.saleUID=uid; m.saleAt=os.clock() end
                     m.retryAt=os.clock()+5
                 end
                 return
             end
         end
         status(m,"No eligible inventory gear")
-    end)
+    end,function() local m=hub.modules.sellbelowmythic; m.saleUID=nil; m.retryAt=0 end)
 end
 
 -- Greg's Trials: claim completed steps using the native game's progress function.
@@ -3084,6 +3088,7 @@ do
 end
 
 local function navigation()
+    if Nav.expedition then return end
     if not hub.capabilities.signals then return end
     if hub.raidReplayPending and hub.raidReplayPending() then return end
     if not hub.alive or not Store.state or inForge() or inRace() or raidRoot() or (hub.v3.siegeActive and hub.v3.siegeActive()) then return end
@@ -3180,7 +3185,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.30: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.31: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -4064,7 +4069,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.30  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.31  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4553,7 +4558,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.30  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.31  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4619,6 +4624,7 @@ local function run(m,dt)
         local key=m.id=="smithnative" and "forge" or "brew"
         status(m,hub.v3.recoveryMessage[key] or "Checking interrupted order automatically"); return
     end
+    if Nav.expedition and not m.cleanup and not m.batchPending then status(m,"Paused for expedition"); return end
     m.maintenanceOnly=false
     local maintain=m.id=="potions" and hub.hasMaintainedPotion()
     local coinSell=m.id=="autosell"
@@ -4786,7 +4792,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.30] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.31] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
