@@ -1,4 +1,4 @@
--- PIXEL HUB v3.33 | Client build 2026-12-19 00:35:38
+-- PIXEL HUB v3.34 | Client build 2026-12-19 00:35:38
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -383,7 +383,7 @@ do
         local v=cam.ViewportSize
         local phone=Nav.phone
         local mode=phone and "Phone" or (Nav.wide and "Wide" or "Tall")
-        local key=table.concat({mode,math.floor(v.X+0.5),math.floor(v.Y+0.5),
+        local key=table.concat({mode,tostring(Nav.expedition==true),math.floor(v.X+0.5),math.floor(v.Y+0.5),
             tostring(Nav.pinned or ""),tostring(phone and phone.under or ""),
             tostring(phone and phone.w or ""),tostring(phone and phone.top or "")},":")
         if key~=L.key then
@@ -406,7 +406,8 @@ function hub.pageReady(name)
     if not hub.layoutReady() or not hub.pageSelected(name) then return nil end
     local page=Nav.pages and Nav.pages[name]
     if not visible(page) or not page:IsA("GuiObject") or not screen(page) then return nil end
-    -- Native NavigationController animates pages to the center over 0.32s.
+    -- Expedition is the default visual skin, not an active gameplay expedition.
+    -- Native NavigationController still animates selected pages to the center.
     local p=page.Position
     if math.abs(p.X.Scale-0.5)>0.002 or math.abs(p.Y.Scale)>0.002
         or math.abs(p.X.Offset)>1 or math.abs(p.Y.Offset)>1 then return nil end
@@ -659,26 +660,39 @@ local lastActionWasCapsule=false
 local function act(m,name,...)
     local owner=hub.mineTransaction
     if owner and owner~=m and owner.enabled and not hub.v3.dry then return nil end
-    if not hub.alive or (not m.enabled and not m.cleanup and not (m.id=="questforge" and m.assist)) or actionBusy then return nil end
+    if not hub.alive or (not m.enabled and not m.cleanup and not (m.id=="questforge" and m.assist)) then return nil end
     local fastCapsule=m.id=="snowcapsule" and name=="wSnowCapsule"
-    -- Only consecutive capsule requests skip the local one-second delay.
-    -- The shared lock, fresh-state requirement and server limits still apply.
-    if not (fastCapsule and lastActionWasCapsule) and os.clock()-actionTime<1 then return nil end
-    if not fastCapsule and Store.state==actionSnapshot then
+    local now=os.clock()
+    if fastCapsule and now<(hub.actionWaitUntil or 0) then return nil end
+    if actionBusy or (not (fastCapsule and lastActionWasCapsule) and now-actionTime<1) then
+        if not fastCapsule then hub.actionWaitUntil=now+2.1 end
+        return nil
+    end
+    if not (fastCapsule and lastActionWasCapsule) and Store.state==actionSnapshot then
+        if not fastCapsule then hub.actionWaitUntil=now+2.1 end
         if os.clock()-actionTime>=8 then status(m,"Waiting for fresh server state") end
         return nil
     end
     if name=="brew" and hub.v3.saving then return nil end
-    actionBusy=true; actionSnapshot=Store.state; actionTime=os.clock()
+    actionBusy=true; actionSnapshot=Store.state; actionTime=os.clock(); lastActionWasCapsule=false
+    if not fastCapsule then hub.actionWaitUntil=0 end
     if name=="brew" then
         hub.v3.brewInFlight=true
-        if hub.makeBrewJournal then hub.makeBrewJournal(Store.state,...) end
-        hub.v3.queueChanged()
+        local prepared,err=pcall(function(...)
+            if hub.makeBrewJournal then hub.makeBrewJournal(Store.state,...) end
+            hub.v3.queueChanged()
+        end,...)
+        if not prepared then
+            actionBusy=false; actionSnapshot=nil; hub.v3.brewInFlight=false
+            hub.v3.log(m.id,tostring(err)); status(m,"Brew preparation failed")
+            return false,{ok=false,msg="Local preparation failed"}
+        end
     end
     local ok,res=pcall(Store.act,name,...)
-    actionBusy=false; actionTime=os.clock(); lastActionWasCapsule=fastCapsule
+    actionBusy=false; actionTime=os.clock()
     if not ok then hub.v3.log(m.id,tostring(res)); status(m,"Request failed: "..tostring(res)); return false end
-    if res and res.ok then m.count=m.count+1; return true,res end
+    if type(res)~="table" then status(m,"Invalid server response"); return false end
+    if res.ok==true then lastActionWasCapsule=fastCapsule; m.count=m.count+1; return true,res end
     -- A definitive refusal may not publish a new state. Do not deadlock all modules.
     if res and res.ok==false and res.msg and res.msg~="Connection problem" then actionSnapshot=nil end
     hub.v3.log(m.id,name..": "..tostring(res and res.msg or "no reply")); status(m,"Rejected: "..tostring(res and res.msg or "no reply")); return false,res
@@ -1752,6 +1766,7 @@ register("brew","Auto Brew","Brew the first queued batch",1.5,function(m)
     local q=hub.queue[1]
     if not q then status(m,"Queue empty"); return end
     local recipe=Alchemy.ById[q.id]
+    if not recipe or type(q.n)~="number" or q.n<1 then status(m,"Invalid queued recipe; review queue"); return end
     for _,need in ipairs(recipe.needs) do
         local have=hub.v3.materialCount(s,need[1])
         if have<need[2]*q.n then status(m,"Need "..need[1].." "..have.."/"..need[2]*q.n); return end
@@ -1947,55 +1962,85 @@ end)
 do
     local configModule=cfg:FindFirstChild("SnowCapsule")
     local capsule=configModule and require(configModule)
-    register("snowcapsule","Auto Snow Capsule","Open 100 capsules per request",0,function(m)
+    register("snowcapsule","Auto Snow Capsule","Open x100 | confirmed rewards | shared action priority",0.15,function(m)
         local s=Store.state
         if not capsule or not s or not s.tutorialDone or not s.winter then return end
         local function dismiss(root,name)
             local b=root and root:FindFirstChild(name,true)
             if not b or not b:IsA("GuiButton") or not b.Active or not visible(b) or not hub.capabilities.signals then return false end
-            if m.skipButton==b and os.clock()-(m.skipAt or 0)<0.2 then return true end
+            if m.skipButton==b and os.clock()-(m.skipAt or 0)<0.25 then return true end
             m.skipButton=b; m.skipAt=os.clock()
             pcall(function() firesignal(b.Activated) end)
             return true
         end
         local hatch=pg:FindFirstChild("SnowHatch")
         local native=pg:FindFirstChild("FrostveilEvent")
-        if hatch and visible(hatch) then
-            if not dismiss(hatch,"Skip") then dismiss(hatch,"Continue") end
-        elseif native and visible(native) then
+        -- A native manual purchase can be running independently of our action lock.
+        if visible(hatch) then
+            if not dismiss(hatch,"Continue") then dismiss(hatch,"Skip") end
+            return
+        end
+        if visible(native) then
             local batch=native:FindFirstChild("Batch",true)
-            if batch and visible(batch) then dismiss(batch,"Finish") end
+            if visible(batch) then dismiss(batch,"Finish")
+            else status(m,"Close native capsule window to resume") end
+            return
         end
         if os.clock()<(m.retryAt or 0) then return end
         local w=s.winter
-        if m.claimState and s~=m.claimState then m.claimState=nil end
-        local due=m.frostveilReserved==true or (w.frostveilDue==true and not m.claimState)
+        if m.uncertainState then
+            if s==m.uncertainState then
+                status(m,"Capsule response uncertain; waiting for server state"); return
+            end
+            m.uncertainState=nil
+        end
+        if m.claimState then
+            if s~=m.claimState and w.frostveilDue~=true then m.claimState=nil
+            else status(m,"Waiting for Frostveil claim confirmation"); return end
+        end
+        local due=m.frostveilReserved==true or w.frostveilDue==true
+        local restricted=Players.LocalPlayer:GetAttribute("PaidRandom")~=true
+        local snow=tonumber(w.snow) or 0
+        if restricted then snow=math.min(snow,tonumber(w.freeSnow) or 0) end
+        if m.balanceState==s and m.balance~=nil and m.balanceRestricted==restricted then snow=math.min(snow,m.balance) end
+        local cost=100*capsule.Price
         if not due then
             if not Winter.active(Store.now()) then status(m,"Snow Capsule unavailable: event ended"); return end
-            local snow=tonumber(w.snow) or 0
-            if Players.LocalPlayer:GetAttribute("PaidRandom")~=true then snow=math.min(snow,tonumber(w.freeSnow) or 0) end
-            if snow<100*capsule.Price then status(m,"Need snowflakes for x100"); return end
+            if snow<cost then status(m,"Need snowflakes for x100: "..fmt(snow).." / "..fmt(cost)); return end
         end
         local ok,res
         if due then ok,res=act(m,"wSnowCapsule","claim")
         else ok,res=act(m,"wSnowCapsule","open",100) end
         if ok==nil then return end
-        if not ok then m.retryAt=os.clock()+5; return end
+        if not ok then
+            m.retryAt=os.clock()+5
+            if not (res and res.ok==false and res.msg and res.msg~="Connection problem") then m.uncertainState=s end
+            return
+        end
         m.frostveilReserved=not due and res.pending==true or false
+        local rewards=type(res.rewards)=="table" and res.rewards or (res.id and {res} or {})
+        local confirmed=0
+        m.rewardCounts=m.rewardCounts or {}
+        for _,r in ipairs(rewards) do
+            if type(r)=="table" and r.id then
+                local d=capsule.ById and capsule.ById[r.id]
+                local n=math.max(1,tonumber(r.count) or 1)
+                confirmed=confirmed+n
+                m.rewardCounts[r.id]=(m.rewardCounts[r.id] or 0)+n*(d and d.n or 1)
+            end
+        end
+        -- Count actual returned rewards, not the requested batch size.
         if due then
             m.claimState=s
             m.count=math.max(0,m.count-1)
+            status(m,"Frostveil claimed")
         else
-            m.count=m.count+99
+            m.count=m.count-1+confirmed
+            m.balanceState=s; m.balanceRestricted=restricted
+            m.balance=math.max(0,restricted and (snow-cost) or (tonumber(res.snow) or snow-cost))
+            status(m,"Opened x"..confirmed..(res.pending and " | Frostveil reserved" or ""))
+            if confirmed==0 and not res.pending then m.uncertainState=s; m.retryAt=os.clock()+5 end
         end
-        m.rewardCounts=m.rewardCounts or {}
-        for _,r in ipairs(type(res.rewards)=="table" and res.rewards or {res}) do
-            if type(r)=="table" and r.id then
-                local d=capsule.ById and capsule.ById[r.id]
-                m.rewardCounts[r.id]=(m.rewardCounts[r.id] or 0)+(tonumber(r.n) or (d and d.n) or 1)
-            end
-        end
-        status(m,due and "Frostveil claimed" or "Opened x100")
     end)
 end
 
@@ -2020,9 +2065,13 @@ do
         local worn={}
         for _,uid in pairs(s.equipped) do worn[uid]=true end
         for uid,it in pairs(s.items) do
-            local q=R.QualityById[it.q]
+            local q=type(it)=="table" and R.QualityById[it.q]
             local r=q and R.Info[q.rarity]
-            if r and type(r.index)=="number" and r.index<mythic.index and not it.lk and not worn[uid] then
+            local def=type(it)=="table" and Items.ById[it.id]
+            local base=def and R.Info[def.rarity]
+            -- Protect both high base rarity and high forged quality.
+            if def and def.slot and base and type(base.index)=="number" and base.index<mythic.index
+                and r and type(r.index)=="number" and r.index<mythic.index and not it.lk and not worn[uid] then
                 local ok,res=act(m,"sellItem",uid)
                 if ok then m.saleUID=uid; m.saleAt=os.clock()
                 elseif ok==false then
@@ -2048,6 +2097,7 @@ do
         if type(progress)=="number" and type(target)=="number" and progress<target then return step.stat end
     end
     local pending=nil
+    local pendingAt=0
     local retryAt=0
     local function gregKey(g)
         if not g then return "none" end
@@ -2060,6 +2110,7 @@ do
         local key=gregKey(g)
         if pending then
             if key~=pending then pending=nil
+            elseif os.clock()-pendingAt>20 then m.enabled=false; status(m,"Greg response unconfirmed; review and enable again"); return
             else status(m,"Waiting for Greg confirmation"); return end
         end
         if os.clock()<retryAt then return end
@@ -2078,7 +2129,7 @@ do
         local ok,res=act(m,action)
         if ok~=nil then
             if ok or not (res and res.ok==false and res.msg and res.msg~="Connection problem") then
-                pending=key
+                pending=key; pendingAt=os.clock()
                 status(m,"Waiting for Greg confirmation")
             else
                 retryAt=os.clock()+15
@@ -3185,7 +3236,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.33: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.34: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -4069,7 +4120,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.33  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.34  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4558,7 +4609,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.33  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.34  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4791,7 +4842,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.33] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.34] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
