@@ -1,4 +1,4 @@
--- PIXEL HUB v3.32 | Client build 2026-12-19 00:35:38
+-- PIXEL HUB v3.33 | Client build 2026-12-19 00:35:38
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -1947,53 +1947,55 @@ end)
 do
     local configModule=cfg:FindFirstChild("SnowCapsule")
     local capsule=configModule and require(configModule)
-    register("snowcapsule","Auto Snow Capsule","Open up to 10 capsules per request",0,function(m)
+    register("snowcapsule","Auto Snow Capsule","Open 100 capsules per request",0,function(m)
         local s=Store.state
-        if not capsule then status(m,"Snow Capsule unavailable in this client"); return end
-        if not s or not s.tutorialDone or not s.winter or not s.items then status(m,"Waiting for game state"); return end
-        -- Native result controls: never destroy the GUI or bypass its cleanup.
-        local hatch=pg:FindFirstChild("SnowHatch")
-        local native=pg:FindFirstChild("FrostveilEvent")
+        if not capsule or not s or not s.tutorialDone or not s.winter then return end
         local function dismiss(root,name)
             local b=root and root:FindFirstChild(name,true)
-            if not b or not b:IsA("GuiButton") or not b.Active or not visible(b) then return false end
-            if not hub.capabilities.signals then status(m,"Executor: result skip unavailable"); return true end
-            if m.skipButton==b and os.clock()-(m.skipAt or 0)<0.35 then return true end
+            if not b or not b:IsA("GuiButton") or not b.Active or not visible(b) or not hub.capabilities.signals then return false end
+            if m.skipButton==b and os.clock()-(m.skipAt or 0)<0.2 then return true end
             m.skipButton=b; m.skipAt=os.clock()
-            local ok,err=pcall(function() firesignal(b.Activated) end)
-            status(m,ok and "Skipping capsule result" or ("Result skip failed: "..tostring(err)))
+            pcall(function() firesignal(b.Activated) end)
             return true
         end
+        local hatch=pg:FindFirstChild("SnowHatch")
+        local native=pg:FindFirstChild("FrostveilEvent")
         if hatch and visible(hatch) then
-            if not dismiss(hatch,"Continue") then
-                if not dismiss(hatch,"Skip") then status(m,"Waiting for capsule result") end
-            end
-            return
-        end
-        if native and visible(native) then
+            if not dismiss(hatch,"Skip") then dismiss(hatch,"Continue") end
+        elseif native and visible(native) then
             local batch=native:FindFirstChild("Batch",true)
-            if batch and visible(batch) then
-                if not dismiss(batch,"Finish") then status(m,"Waiting for batch result") end
-                return
-            end
-            if not dismiss(native,"Close") then status(m,"Waiting for native capsule screen") end
-            return
+            if batch and visible(batch) then dismiss(batch,"Finish") end
         end
         if os.clock()<(m.retryAt or 0) then return end
-        if not Winter.active(Store.now()) and not s.winter.frostveilDue then status(m,"Snow Capsule unavailable: event ended"); return end
-        local due=s.winter.frostveilDue==true or m.frostveilReserved==true
+        local w=s.winter
+        if m.claimState and s~=m.claimState then m.claimState=nil end
+        local due=m.frostveilReserved==true or (w.frostveilDue==true and not m.claimState)
+        if not due then
+            if not Winter.active(Store.now()) then status(m,"Snow Capsule unavailable: event ended"); return end
+            local snow=tonumber(w.snow) or 0
+            if Players.LocalPlayer:GetAttribute("PaidRandom")~=true then snow=math.min(snow,tonumber(w.freeSnow) or 0) end
+            if snow<100*capsule.Price then status(m,"Need snowflakes for x100"); return end
+        end
         local ok,res
         if due then ok,res=act(m,"wSnowCapsule","claim")
-        else ok,res=act(m,"wSnowCapsule","open",10) end
+        else ok,res=act(m,"wSnowCapsule","open",100) end
         if ok==nil then return end
-        if ok then
-            m.frostveilReserved=not due and res and res.pending==true or false
-            if due then m.count=math.max(0,m.count-1)
-            else m.count=m.count+9 end
-            status(m,due and "Frostveil claimed" or "Opening x10")
+        if not ok then m.retryAt=os.clock()+5; return end
+        m.frostveilReserved=not due and res.pending==true or false
+        if due then
+            m.claimState=s
+            m.count=math.max(0,m.count-1)
         else
-            m.retryAt=os.clock()+5
+            m.count=m.count+99
         end
+        m.rewardCounts=m.rewardCounts or {}
+        for _,r in ipairs(type(res.rewards)=="table" and res.rewards or {res}) do
+            if type(r)=="table" and r.id then
+                local d=capsule.ById and capsule.ById[r.id]
+                m.rewardCounts[r.id]=(m.rewardCounts[r.id] or 0)+(tonumber(r.n) or (d and d.n) or 1)
+            end
+        end
+        status(m,due and "Frostveil claimed" or "Opened x100")
     end)
 end
 
@@ -3183,7 +3185,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.32: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.33: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -4067,7 +4069,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.32  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.33  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4556,7 +4558,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.32  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.33  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4789,7 +4791,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.32] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.33] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
