@@ -1,4 +1,4 @@
--- PIXEL HUB v3.36 | Client build 2026-12-20 15:55:50
+-- PIXEL HUB v3.37 | Client build 2026-12-20 15:55:50
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -98,7 +98,7 @@ local function register(id, title, description, interval, step, reset)
     local m = {id=id, title=title, description=description, interval=interval, step=step,
         reset=reset, enabled=false, status="Off", count=0, next=0, busy=false, generation=0}
     local uiModules={forge=true,gifts=true,meteors=true,race=true,boss=true,boost=true,shopboost=true,
-        lode=true,blast=true,smithnative=true,questforge=true,ads=true,raiddodge=true,raidstrike=true,raidrevive=true,raidrepeat=true}
+        lode=true,blast=true,smithnative=true,questforge=true,ads=true,raiddodge=true,raidstrike=true,raidrevive=true,raidrepeat=true,combotaps=true,treasuremap=true}
     m.requiresSignals=uiModules[id]==true
     if m.requiresSignals and not hub.capabilities.signals then m.status="Executor: signal input unavailable" end
     hub.modules[id] = m
@@ -3223,7 +3223,133 @@ local function navigation()
     -- State-based modules run in the background; no navigation for them.
 end
 
--- GUI: six compact tabs, no home dashboard or tools.
+-- Update 1.5: native bonus actions and UI, independent of other switches.
+do
+    local configModule=cfg:FindFirstChild("Bonus")
+    local viewModule=gameUI:FindFirstChild("BonusView")
+    local configOK,bonus=pcall(function() return configModule and require(configModule) end)
+    local viewOK,view=pcall(function() return viewModule and require(viewModule) end)
+    local events=find(find(RSStorage,"Remotes"),"Bonus")
+    local vein=register("goldenveins","Auto Golden Veins","Claim active veins; server-confirmed",0.08,function(m)
+        if not configOK or not bonus or not events then status(m,"Bonus API unavailable"); return end
+        local event=m.pending
+        if not event then status(m,"Waiting for golden vein"); return end
+        if os.clock()>=event.expires then m.pending=nil; status(m,"Golden vein expired"); return end
+        if not Store.state then return end
+        -- Use only an actual server-issued, unexpired ID and the existing action lock.
+        local ok=act(m,"claimVein",event.id)
+        if ok~=nil then
+            if m.pending==event then m.pending=nil end
+            if ok then status(m,"Golden vein claimed") end
+        end
+    end)
+    if events and events:IsA("RemoteEvent") then
+        connect(events.OnClientEvent,function(p)
+            if not hub.alive or not vein.enabled or type(p)~="table" or p.t~="vein" then return end
+            if type(p.id)~="number" and type(p.id)~="string" then return end
+            local life=tonumber(p.life) or (bonus and bonus.Vein and bonus.Vein.life) or 5
+            if life<=0 or life>30 then return end
+            if vein.lastId==p.id then return end
+            vein.lastId=p.id
+            vein.pending={id=p.id,expires=os.clock()+life}
+            vein.next=0
+        end)
+    end
+    vein.reset=function() vein.pending=nil end
+    local gap=1/math.max(1,math.min(12,math.floor((bonus and bonus.Combo and bonus.Combo.maxRate or 15)*0.8)))
+    register("combotaps","Auto Combo Taps","Tap during active Fight; native rate cap",gap,function(m)
+        if not configOK or not bonus or not bonus.Combo then status(m,"Bonus API unavailable"); return end
+        local page=hub.pageReady("Fight")
+        if not page or modal() then status(m,"Waiting for active Fight"); return end
+        local button=buttonBy(page,function(o) return o.Name=="ComboTaps" end)
+        local stop=byText(page,"STOP")
+        if not button or not screen(button) or not stop then status(m,"Waiting for active Fight"); return end
+        local now=os.clock()
+        if now-(m.lastTap or -math.huge)<gap then return end
+        m.lastTap=now
+        -- BonusView's touch callback reads Position as well as UserInputType.
+        -- Its native alive/active guard and native batching remain in control.
+        local p=button.AbsolutePosition+button.AbsoluteSize*0.5
+        local ok,err=pcall(function()
+            firesignal(button.InputBegan,{UserInputType=Enum.UserInputType.Touch,
+                UserInputState=Enum.UserInputState.Begin,Position=Vector3.new(p.X,p.Y,0)})
+        end)
+        if ok then
+            m.count=m.count+1; status(m,"Combo tapping")
+        else
+            m.enabled=false; status(m,"Combo input unavailable"); hub.v3.log(m.id,tostring(err))
+        end
+    end)
+    local function isMap(p)
+        if not p then return false end
+        for _,d in ipairs(p:GetChildren()) do
+            if d:GetAttribute("ExpTitle")=="TREASURE MAP" then return true end
+        end
+        return false
+    end
+    local function digCell(p,index)
+        local x,y=(index-1)%3*87,math.floor((index-1)/3)*87
+        return buttonBy(p,function(o)
+            local parent=o.Parent
+            return o:IsA("TextButton") and o.Size==UDim2.fromOffset(78,78)
+                and o.Position==UDim2.fromOffset(x,y) and parent and parent:IsA("Frame")
+                and parent.Size==UDim2.fromOffset(252,252)
+        end)
+    end
+    register("treasuremap","Auto Treasure Map","Open complete maps and use available digs",0.25,function(m)
+        if not configOK or not bonus or not bonus.Map or not viewOK or not view or type(view.openMap)~="function" then status(m,"Bonus API unavailable"); return end
+        local t=Store.state and Store.state.treasure
+        if type(t)~="table" or type(t.pieces)~="number" or type(t.picks)~="number" or type(t.dug)~="number" then status(m,"Waiting for treasure state"); return end
+        local now=os.clock()
+        if m.pending then
+            local q=m.pending
+            if t.pieces<q.pieces or t.picks~=q.picks or t.dug~=q.dug then
+                m.count=m.count+1; m.pending=nil; m.next=now+0.9
+                status(m,"Treasure dig confirmed"); return
+            elseif now-q.at>8 then
+                m.pending=nil; m.enabled=false; status(m,"Treasure dig unconfirmed; review and re-enable"); return
+            else status(m,"Waiting for treasure confirmation"); return end
+        end
+        if not hub.layoutReady() then return end
+        local p=modal()
+        if p and not isMap(p) then status(m,"Waiting for dialog"); return end
+        if p then
+            local done=byText(p,"AWESOME!")
+            if done and screen(done) then
+                if m.closed~=p then
+                    m.closed=p; pcall(firesignal,done.Activated)
+                end
+                status(m,"Treasure map finished"); return
+            end
+        end
+        if t.pieces<bonus.Map.pieces then status(m,"Waiting for map pieces"); return end
+        if t.picks>=bonus.Map.picks then status(m,"Treasure map finished"); return end
+        if actionBusy or (hub.mineTransaction and hub.mineTransaction.enabled) then return end
+        if not p then
+            if now-(m.lastOpen or -math.huge)<2 then return end
+            m.lastOpen=now
+            view.openMap()
+            m.next=now+0.6
+            status(m,"Opening treasure map"); return
+        end
+        -- Choose only un-dug cells; no guessing a hidden winning spot.
+        for i=1,9 do
+            if not bit32.btest(t.dug,2^(i-1)) then
+                local b=digCell(p,i)
+                if not b or not screen(b) then status(m,"Waiting for treasure grid"); return end
+                m.pending={pieces=t.pieces,picks=t.picks,dug=t.dug,at=now}
+                local ok,err=pcall(firesignal,b.Activated)
+                if not ok then
+                    m.pending=nil; m.enabled=false; status(m,"Treasure input unavailable"); hub.v3.log(m.id,tostring(err))
+                else status(m,"Waiting for treasure confirmation") end
+                return
+            end
+        end
+        status(m,"Treasure map finished")
+    end)
+end
+
+-- GUI: seven compact tabs, no home dashboard or tools.
 -- Restore once, before GUI creation and before any module is enabled.
 do
     local V=hub.v3
@@ -3248,11 +3374,34 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.36: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.37: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
     local words={
+        ["Bonuses"]="Бонусы",
+        ["Auto Golden Veins"]="Авто золотые жилы",
+        ["Claim active veins; server-confirmed"]="Сбор активных жил с подтверждением",
+        ["Waiting for golden vein"]="Ожидание золотой жилы",
+        ["Golden vein claimed"]="Золотая жила собрана",
+        ["Golden vein expired"]="Время золотой жилы истекло",
+        ["Auto Combo Taps"]="Авто комбо",
+        ["Tap during active Fight; native rate cap"]="Нажатия в бою с лимитом скорости",
+        ["Waiting for active Fight"]="Ожидание активного боя",
+        ["Combo tapping"]="Нажатия комбо",
+        ["Combo input unavailable"]="Ввод комбо недоступен",
+        ["Auto Treasure Map"]="Авто карта сокровищ",
+        ["Open complete maps and use available digs"]="Открытие карты и доступные раскопки",
+        ["Waiting for treasure state"]="Ожидание состояния карты",
+        ["Waiting for map pieces"]="Ожидание частей карты",
+        ["Opening treasure map"]="Открытие карты сокровищ",
+        ["Waiting for treasure grid"]="Ожидание сетки раскопок",
+        ["Waiting for treasure confirmation"]="Ожидание подтверждения раскопки",
+        ["Treasure dig confirmed"]="Раскопка подтверждена",
+        ["Treasure dig unconfirmed; review and re-enable"]="Раскопка не подтверждена; проверь и включи снова",
+        ["Treasure input unavailable"]="Ввод раскопки недоступен",
+        ["Treasure map finished"]="Карта завершена",
+        ["Bonus API unavailable"]="Бонусы недоступны в этой версии",
         ["Waiting for free snowflakes"]="Ожидание бесплатных снежинок",
         ["Auto Snow Capsule"]="Авто снежные капсулы",
         ["Open up to 10 capsules per request"]="До 10 капсул за запрос",
@@ -4106,9 +4255,9 @@ do
 end
 
 local function buildHubUI()
-local groups={Events={"race","snowcapsule","gifts","meteors","boss","boost","shopboost","lode","blast","ads","greg"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smithnative","sellbelowmythic"},Raids={"raiddodge","raidstrike","raidrevive","raidrepeat"}}
-local tabs={"Mining","Forge","Events","Alchemy","Raids","Settings"}
-local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smithnative","ads","raiddodge","raidstrike","raidrevive","raidrepeat","smartbrew","greg","snowcapsule","sellbelowmythic"}
+local groups={Events={"race","snowcapsule","gifts","meteors","boss","boost","shopboost","lode","blast","ads","greg"},Mining={"mine","wintermine","autosell"},Alchemy={"brew","collectbrew","potions","smartbrew"},Forge={"forge","smithnative","sellbelowmythic"},Raids={"raiddodge","raidstrike","raidrevive","raidrepeat"},Bonuses={"goldenveins","combotaps","treasuremap"}}
+local tabs={"Mining","Forge","Events","Alchemy","Raids","Bonuses","Settings"}
+local order={"forge","gifts","meteors","race","boss","boost","shopboost","potions","autosell","lode","mine","wintermine","blast","collectbrew","brew","smithnative","ads","raiddodge","raidstrike","raidrevive","raidrepeat","smartbrew","greg","snowcapsule","sellbelowmythic","goldenveins","combotaps","treasuremap"}
 local C={bg=Color3.fromRGB(19,22,28),card=Color3.fromRGB(32,37,46),text=Color3.fromRGB(240,243,248),muted=Color3.fromRGB(147,159,175),accent=Color3.fromRGB(255,154,66),on=Color3.fromRGB(34,150,108),off=Color3.fromRGB(60,68,82)}
 local function new(class,parent,props)
     local o=Instance.new(class)
@@ -4132,11 +4281,11 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.36  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.37  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
-local summary=label(body,"0 / 23 active",14,0,180,25,12,C.muted,true)
+local summary=label(body,"0 / "..#order.." active",14,0,180,25,12,C.muted,true)
 local pages,tabButtons,rows={},{},{}
 local selected="Mining"
 local function switch(name)
@@ -4144,7 +4293,7 @@ local function switch(name)
     for k,p in pairs(pages) do p.Visible=k==name; tabButtons[k].BackgroundColor3=k==name and C.on or C.card end
 end
 for i,name in ipairs(tabs) do
-    local tab=btn(body,name,10+((i-1)%3)*104,32+math.floor((i-1)/3)*32,100,28,C.card); tab.TextSize=11
+    local tab=btn(body,name,10+((i-1)%4)*78,32+math.floor((i-1)/4)*32,74,28,C.card); tab.TextSize=11
     tabButtons[name]=tab
     local scroll=new("ScrollingFrame",body,{Position=UDim2.fromOffset(10,100),Size=UDim2.fromOffset(310,340),BackgroundTransparency=1,BorderSizePixel=0,CanvasSize=UDim2.fromOffset(0,0),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollBarThickness=3,ScrollBarImageColor3=C.muted,ScrollingDirection=Enum.ScrollingDirection.Y,Visible=false})
     new("UIListLayout",scroll,{Padding=UDim.new(0,6),SortOrder=Enum.SortOrder.LayoutOrder})
@@ -4621,7 +4770,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.36  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.37  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4857,7 +5006,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.36] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.37] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
