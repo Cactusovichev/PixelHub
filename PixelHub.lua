@@ -1,4 +1,4 @@
--- PIXEL HUB v3.35 | Client build 2026-12-20 15:28:57
+-- PIXEL HUB v3.36 | Client build 2026-12-20 15:55:50
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -416,6 +416,9 @@ end
 local Formula=require(shared.Formulas)
 local Config=require(cfg.GameConfig)
 local Workers=require(cfg.Miners)
+-- Limited miners are summon rewards, not ordinary gold hires.
+local hireableWorkers={}
+for _,w in ipairs(Workers.List) do if not w.limited then hireableWorkers[#hireableWorkers+1]=w end end
 local Shafts=require(cfg.Shafts)
 local Materials=require(cfg.Materials)
 local Winter=require(cfg.Winter)
@@ -797,16 +800,15 @@ local function cloneShaft(s)
 end
 local Econ={}
 function Econ.betterMiner(candidate,current)
-    local a,b
-    for i,w in ipairs(Workers.List) do if w.id==candidate then a=i end; if w.id==current then b=i end end
-    return a~=nil and b~=nil and a>b
+    local a,b=Workers.ById[candidate],Workers.ById[current]
+    return a~=nil and b~=nil and not a.limited and not b.limited
+        and a.rate>b.rate
 end
--- Both normal and winter mines use the same ordered miner configuration.
--- Fail closed if the roster is missing; never fall back to upgrading a lower tier.
+-- Upgrade the strongest ordinary tier and any owned limited miner.
 function Econ.canUpgradeMiner(worker)
-    local list=Workers.List
-    local last=type(list)=="table" and list[#list] or nil
-    return worker~=nil and last~=nil and last.id~=nil and worker.t==last.id
+    local last=hireableWorkers[#hireableWorkers]
+    local def=worker and Workers.ById[worker.t]
+    return def~=nil and (def.limited==true or (last and def.id==last.id))
         and type(worker.l)=="number" and worker.l<Config.MaxMinerLevel
 end
 -- Batch roster changes. Prices depend on the headcount immediately BEFORE each hire.
@@ -843,7 +845,7 @@ function Econ.packages(f,i,sh,cap,emitCandidate,light)
         local x=cloneShaft(sh); table.remove(x.miners,j)
         loss[j]=baseline-f.shaftRate(x,i)
     end
-    for _,target in ipairs(Workers.List) do
+    for _,target in ipairs(hireableWorkers) do
         local eligible={}
         for j,w in ipairs(sh.miners) do if Econ.betterMiner(target.id,w.t) then eligible[#eligible+1]=j end end
         table.sort(eligible,function(a,b) if loss[a]==loss[b] then return a>b end return loss[a]<loss[b] end)
@@ -1053,7 +1055,7 @@ function Econ.beam(s,winter,base,conversion,money)
             for j,w in ipairs(sh.miners) do if Econ.canUpgradeMiner(w) then
                 local x=cloneShaft(sh); x.miners[j].l=w.l+1; local c=f.minerUpgradeCost(i,w); add(i,x,"upgrade",c,c,w.t,j)
             end end
-            for _,w in ipairs(Workers.List) do
+            for _,w in ipairs(hireableWorkers) do
                 if #sh.miners<f.maxMiners(s) then
                     local x=cloneShaft(sh); table.insert(x.miners,{t=w.id,l=1})
                     local c=n.firstFree and i==1 and w.id==Workers.List[1].id and 0 or f.hireCost(i,w.id,#sh.miners)
@@ -1067,7 +1069,7 @@ function Econ.beam(s,winter,base,conversion,money)
         if V.transport and n.tl<Config.MaxTransportLevel then local c=f.transportCost(n.tl); add(1,nil,"transport",c,c) end
         if V.unlock and defs[#n.shafts+1] then
             local i=#n.shafts+1
-            for _,w in ipairs(Workers.List) do
+            for _,w in ipairs(hireableWorkers) do
                 local c=defs[i].unlockCost+f.hireCost(i,w.id,0)
                 add(i,{level=1,miners={{t=w.id,l=1}}},"unlock",c,c,w.id,nil,nil,true)
             end
@@ -1145,7 +1147,7 @@ local function plan(s,winter)
                     consider(i,x,"upgrade",c,c,w.t,j)
                 end
             end
-            for _,w in ipairs(Workers.List) do
+            for _,w in ipairs(hireableWorkers) do
                 if #shaft.miners<f.maxMiners(s) then
                     local x=cloneShaft(shaft); table.insert(x.miners,{t=w.id,l=1})
                     local c=(not winter and f.freeHire(s,i,w.id)) and 0 or f.hireCost(i,w.id,#shaft.miners)
@@ -1276,7 +1278,7 @@ function Econ.goalState(g,s,winter,model,conversion)
         if not hub.v3.storage then return wait("Saved target: enable storage option") end
         c=f.storageCost(view.storageLevel)
     elseif g.kind=="unlock" then
-        if not defs[g.shaft] or not Workers.ById[g.worker] then return stale() end
+        if not defs[g.shaft] or not Workers.ById[g.worker] or Workers.ById[g.worker].limited then return stale() end
         if sh then
             -- An unlock plan includes the first hire. Complete it if still empty.
             if #sh.miners>0 then return done() end
@@ -1303,7 +1305,7 @@ function Econ.goalState(g,s,winter,model,conversion)
         c=f.minerUpgradeCost(g.shaft,w)
         x=cloneShaft(sh); x.miners[g.idx].l=w.l+1
     elseif g.kind=="hire" then
-        if not Workers.ById[g.worker] or not validLevel(g.targetCount) or g.targetCount<1 then return stale() end
+        if not Workers.ById[g.worker] or Workers.ById[g.worker].limited or not validLevel(g.targetCount) or g.targetCount<1 then return stale() end
         local count=0
         for _,w in ipairs(sh.miners) do if w.t==g.worker then count=count+1 end end
         if count>=g.targetCount then return done() end
@@ -1312,7 +1314,7 @@ function Econ.goalState(g,s,winter,model,conversion)
         x=cloneShaft(sh); x.miners[#x.miners+1]={t=g.worker,l=1}
     elseif g.kind=="batch" then
         local p=g.package
-        if type(p)~="table" or type(p.sales)~="table" or not validLevel(p.count) or p.count<1 or not Workers.ById[p.worker] then return stale() end
+        if type(p)~="table" or type(p.sales)~="table" or not validLevel(p.count) or p.count<1 or not Workers.ById[p.worker] or Workers.ById[p.worker].limited then return stale() end
         local actual=Econ.roster(sh)
         -- Shaft upgrades do not change the worker roster. Rebase the saved signatures.
         local function rebase(sig)
@@ -3246,7 +3248,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.35: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.36: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -4130,7 +4132,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.35  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.36  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4619,7 +4621,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.35  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.36  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4855,7 +4857,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.35] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.36] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
