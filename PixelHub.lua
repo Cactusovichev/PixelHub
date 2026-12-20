@@ -1,4 +1,4 @@
--- PIXEL HUB v3.34 | Client build 2026-12-19 00:35:38
+-- PIXEL HUB v3.35 | Client build 2026-12-20 15:28:57
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -385,7 +385,7 @@ do
         local mode=phone and "Phone" or (Nav.wide and "Wide" or "Tall")
         local key=table.concat({mode,tostring(Nav.expedition==true),math.floor(v.X+0.5),math.floor(v.Y+0.5),
             tostring(Nav.pinned or ""),tostring(phone and phone.under or ""),
-            tostring(phone and phone.w or ""),tostring(phone and phone.top or "")},":")
+            tostring(phone and phone.w or ""),tostring(phone and phone.top or ""),tostring(Nav.focus or ""),tostring(Nav.railWidth or "")},":")
         if key~=L.key then
             L.mode,L.key,L.untilAt=mode,key,now+0.36
             L.width,L.height=v.X,v.Y
@@ -406,8 +406,8 @@ function hub.pageReady(name)
     if not hub.layoutReady() or not hub.pageSelected(name) then return nil end
     local page=Nav.pages and Nav.pages[name]
     if not visible(page) or not page:IsA("GuiObject") or not screen(page) then return nil end
-    -- Expedition is the default visual skin, not an active gameplay expedition.
-    -- Native NavigationController still animates selected pages to the center.
+    -- Native pages are reparented on layout changes; check their actual geometry.
+    -- Expedition is a visual mode, never a gameplay-wide pause.
     local p=page.Position
     if math.abs(p.X.Scale-0.5)>0.002 or math.abs(p.Y.Scale)>0.002
         or math.abs(p.X.Offset)>1 or math.abs(p.Y.Offset)>1 then return nil end
@@ -700,6 +700,11 @@ end
 -- Navigation uses the game's own pages and buttons. Don't interrupt active forge/race.
 local function inForge() return visible(find(root(),"ForgeMinigame",true)) end
 local function inRace() return visible(find(pg,"SledRace")) end
+hub.frostveilRaidOpen=function()
+    local overlay=find(pg,"FrostveilRaid")
+    local panel=overlay and find(overlay,"Raid")
+    return panel~=nil and panel:IsA("GuiObject") and visible(panel)
+end
 local function raidRoot()
     local r=find(root(),"Delve",true)
     if r and r:IsA("TextButton") and visible(r) then return r end
@@ -720,7 +725,7 @@ giftMode=function()
     local _,event=EventConfig.active(now)
     if event=="blizzard" then return "Blizzard" end
 end
-giftBlocked=function() return modal()~=nil or inForge() or inRace() or raidRoot()~=nil end
+giftBlocked=function() return modal()~=nil or inForge() or inRace() or raidRoot()~=nil or hub.frostveilRaidOpen() end
 local navLast=-math.huge
 local ownedModal, ownedType
 local function closePopup(p)
@@ -741,13 +746,14 @@ local function closeOwned()
     return false
 end
 local function openPage(name)
-    if inForge() or inRace() or raidRoot() or modal() then return false end
+    if inForge() or inRace() or raidRoot() or modal() or hub.frostveilRaidOpen() then return false end
     if not hub.layoutReady() then return false end
     if hub.pageReady(name) then return true end
     if Nav.current==name or (not Nav.phone and Nav.wide and Nav.pinned==name) then return false end
     if os.clock()-navLast<0.4 then return false end
     local entry=Nav.buttons and Nav.buttons[name]
     if not entry or entry.hidden or not Nav.pages or not Nav.pages[name] then return false end
+    if not entry.btn or not visible(entry.btn) then return false end
     Nav.select(name); navLast=os.clock(); return false
 end
 local function frostOpen(want)
@@ -3136,12 +3142,16 @@ do
         if type(p)~="table" then return end
         if p.t=="tick" then V.siege.packet=p; V.siege.lastTick=os.clock() elseif p.t=="end" then V.siege.packet=nil; V.siege.lastWave=p.wave elseif p.t=="lobby" and not p.party then V.siege.packet=nil end
     end) end
-    function V.siegeActive() return V.siege.packet~=nil and os.clock()-(V.siege.lastTick or 0)<12 end
+    function V.siegeActive()
+        local overlay=find(Popup.root,"Siege")
+        return overlay~=nil and overlay:IsA("TextButton") and visible(overlay) and V.siege.packet~=nil and os.clock()-(V.siege.lastTick or 0)<12
+    end
 end
 
 local function navigation()
     if not hub.capabilities.signals then return end
     if hub.raidReplayPending and hub.raidReplayPending() then return end
+    if hub.frostveilRaidOpen() then return end
     if not hub.alive or not Store.state or inForge() or inRace() or raidRoot() or (hub.v3.siegeActive and hub.v3.siegeActive()) then return end
     if not Store.state.tutorialDone then return end
     local m=hub.modules; local now=Store.now()
@@ -3236,7 +3246,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.34: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.35: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -4120,7 +4130,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.34  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.35  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4609,7 +4619,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.34  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.35  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4681,6 +4691,9 @@ local function run(m,dt)
     -- A visible forge round is already in progress. A stale event or replay
     -- reservation must not suppress the timing module for that existing round.
     local liveForge=(m.id=="forge" and inForge()) or (m.id=="questforge" and hub.questCleanup())
+    if hub.frostveilRaidOpen() and m.requiresSignals and not liveForge and m.id~="ads" and not m.cleanup then
+        status(m,"Paused while Frostveil raid screen is open"); return
+    end
     if not coinSell and not liveForge and hub.v3.siegeActive and hub.v3.siegeActive() and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for Frost Siege"); return end
     end
@@ -4842,7 +4855,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.34] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.35] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
