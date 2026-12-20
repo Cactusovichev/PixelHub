@@ -1,4 +1,4 @@
--- PIXEL HUB v3.37 | Client build 2026-12-20 15:55:50
+-- PIXEL HUB v3.38 | Client build 2026-12-20 15:55:50
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -804,11 +804,11 @@ function Econ.betterMiner(candidate,current)
     return a~=nil and b~=nil and not a.limited and not b.limited
         and a.rate>b.rate
 end
--- Upgrade the strongest ordinary tier and any owned limited miner.
-function Econ.canUpgradeMiner(worker)
+-- Normal mine: limited miners only. Winter retains its previous upgrade policy.
+function Econ.canUpgradeMiner(worker,winter)
     local last=hireableWorkers[#hireableWorkers]
     local def=worker and Workers.ById[worker.t]
-    return def~=nil and (def.limited==true or (last and def.id==last.id))
+    return def~=nil and (def.limited==true or (winter==true and last and def.id==last.id))
         and type(worker.l)=="number" and worker.l<Config.MaxMinerLevel
 end
 -- Batch roster changes. Prices depend on the headcount immediately BEFORE each hire.
@@ -1052,7 +1052,7 @@ function Econ.beam(s,winter,base,conversion,money)
         for i,sh in ipairs(n.shafts) do
             if n~=rootNode and os.clock()>deadline and #list>0 then break end
             if sh.level<Config.MaxShaftLevel then local x=cloneShaft(sh); x.level=x.level+1; local c=f.shaftUpgradeCost(i,sh.level); add(i,x,"shaft",c,c) end
-            for j,w in ipairs(sh.miners) do if Econ.canUpgradeMiner(w) then
+            for j,w in ipairs(sh.miners) do if Econ.canUpgradeMiner(w,winter) then
                 local x=cloneShaft(sh); x.miners[j].l=w.l+1; local c=f.minerUpgradeCost(i,w); add(i,x,"upgrade",c,c,w.t,j)
             end end
             for _,w in ipairs(hireableWorkers) do
@@ -1141,7 +1141,7 @@ local function plan(s,winter)
                 consider(i,x,"shaft",c,c)
             end
             for j,w in ipairs(shaft.miners) do
-                if Econ.canUpgradeMiner(w) then
+                if Econ.canUpgradeMiner(w,winter) then
                     local x=cloneShaft(shaft); x.miners[j].l=w.l+1
                     local c=f.minerUpgradeCost(i,w)
                     consider(i,x,"upgrade",c,c,w.t,j)
@@ -1301,7 +1301,7 @@ function Econ.goalState(g,s,winter,model,conversion)
         local w=sh.miners[g.idx]
         if not w or w.t~=g.worker then return stale() end
         if w.l>g.oldLevel then return done() end
-        if w.l~=g.oldLevel or not Econ.canUpgradeMiner(w) then return stale() end
+        if w.l~=g.oldLevel or not Econ.canUpgradeMiner(w,winter) then return stale() end
         c=f.minerUpgradeCost(g.shaft,w)
         x=cloneShaft(sh); x.miners[g.idx].l=w.l+1
     elseif g.kind=="hire" then
@@ -1563,7 +1563,7 @@ local function mineStep(winter)
             local liveView=live and (winter and live.winter or not winter and live)
             local sh=liveView and liveView.shafts and liveView.shafts[a.shaft]
             local w=sh and sh.miners and sh.miners[a.idx]
-            if not Econ.canUpgradeMiner(w) or w.t~=a.worker or w.l~=a.oldLevel then
+            if not Econ.canUpgradeMiner(w,winter) or w.t~=a.worker or w.l~=a.oldLevel then
                 status(m,"Miner changed / final tier only; replanning"); return
             end
             buy("upgradeMiner",a.shaft,a.idx)
@@ -1589,7 +1589,7 @@ local function mineStep(winter)
         end
     end
 end
-register("mine","Auto Mine","Batch roster planning; final-tier levels only",2,mineStep(false))
+register("mine","Auto Mine","Shaft upgrades; limited miner levels only",2,mineStep(false))
 register("wintermine","Winter Mine","Batch roster planning; final-tier levels only",2,mineStep(true))
 -- Blast: score every legal cell. Derive counts from waves, avoiding dependence on
 -- decompiler's possibly stale returned chain/gold locals.
@@ -3374,7 +3374,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.37: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.38: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -3518,6 +3518,7 @@ do
         ["Finish or abandon active tracking before review"]="Закончи или сбрось активный заказ",
         ["Uses heroStats, crit cap and equipped bonuses."]="Учитывает статы героя, лимит крита и бонусы.",
         ["Frost Siege config disabled; waiting for event"]="Морозная осада неактивна; ожидание",
+        ["Shaft upgrades; limited miner levels only"]="Уровни шахт и только лимитированных шахтёров",
         ["Batch roster planning; final-tier levels only"]="Групповая замена; уровни только топ-шахтёров",
         ["Choose a goal, then preview your owned pets."]="Выбери цель и рассчитай набор питомцев.",
         ["Finish active work / restore auto-sell first"]="Закончи задачи и восстанови автопродажу",
@@ -4281,7 +4282,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.37  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.38  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4770,7 +4771,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.37  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.38  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -5006,7 +5007,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.37] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.38] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
