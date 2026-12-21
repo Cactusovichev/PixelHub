@@ -274,7 +274,7 @@ local function raceTiming(a,x,now,red,center,dt)
     -- If the display has not supplied two movement samples, wait briefly after red.
     return a,now-a.redAt>=RED_FALLBACK_DELAY,nil
 end
-register("race","Winter Race","Adaptive jumps | auto repeat",0.02,function(m,dt)
+register("race","Winter Race","Adaptive jumps | scheduled replay",0.02,function(m,dt)
     local race=find(pg,"SledRace")
     if race and race:IsA("ScreenGui") and visible(race) then
         if raceUI~=race then raceUI=race; raceWarning=nil; hub.raceGeometry=nil end
@@ -514,6 +514,7 @@ do
         V.closeBlocking=data.closeBlocking~=false
         V.restoreSolo=data.restoreSolo~=false
         V.soloRaid=type(data.soloRaid)=="string" and data.soloRaid or nil
+        V.eventTurn=data.eventTurn=="race" and "race" or "raid"
         V.language=data.language=="ru" and "ru" or "en"
         if data.eventPolicy=="Gifts first" or data.eventPolicy=="Boss first" then V.eventPolicy=data.eventPolicy end
         if type(data.targets)=="table" then
@@ -563,7 +564,7 @@ do
     function V.save(force)
         if V.saving then return false end
         local switches={}; for id,m in pairs(hub.modules) do if id~="questforge" then switches[id]=m.enabled==true end end
-        local data={version=1,account=V.path,horizon=V.horizon,depth=V.depth,transport=V.transport,storage=V.storage,unlock=V.unlock,eco=V.eco,dry=V.dry,resume=V.resume,closeBlocking=V.closeBlocking,restoreSolo=V.restoreSolo,soloRaid=V.soloRaid,language=V.language,
+        local data={version=1,account=V.path,horizon=V.horizon,depth=V.depth,transport=V.transport,storage=V.storage,unlock=V.unlock,eco=V.eco,dry=V.dry,resume=V.resume,closeBlocking=V.closeBlocking,restoreSolo=V.restoreSolo,soloRaid=V.soloRaid,eventTurn=V.eventTurn,language=V.language,
             targets=V.targets,switchProfiles=V.switchProfiles,eventPolicy=V.eventPolicy,potions=hub.potions,
             switches=switches,selectedRecipe=hub.selectedRecipe,batch=hub.batch,mineRecovery=V.mineRecovery or {},mineGoals=V.mineGoals or {}}
         local Q=hub.smithOrders
@@ -667,6 +668,7 @@ local function act(m,name,...)
     local owner=hub.mineTransaction
     if owner and owner~=m and owner.enabled and not hub.v3.dry then return nil end
     if not hub.alive or (not m.enabled and not m.cleanup and not (m.id=="questforge" and m.assist)) then return nil end
+    local lobbyAction=m.id=="raidrepeat" and (name=="delveCreate" or name=="delveDiff" or name=="delveStart")
     local fastCapsule=m.id=="snowcapsule" and name=="wSnowCapsule"
     local now=os.clock()
     if fastCapsule and now<(hub.actionWaitUntil or 0) then return nil end
@@ -674,13 +676,13 @@ local function act(m,name,...)
         if not fastCapsule then hub.actionWaitUntil=now+2.1 end
         return nil
     end
-    if not (fastCapsule and lastActionWasCapsule) and Store.state==actionSnapshot then
+    if not lobbyAction and not (fastCapsule and lastActionWasCapsule) and Store.state==actionSnapshot then
         if not fastCapsule then hub.actionWaitUntil=now+2.1 end
         if os.clock()-actionTime>=8 then status(m,"Waiting for fresh server state") end
         return nil
     end
     if name=="brew" and hub.v3.saving then return nil end
-    actionBusy=true; actionSnapshot=Store.state; actionTime=os.clock(); lastActionWasCapsule=false
+    actionBusy=true; if not lobbyAction then actionSnapshot=Store.state end; actionTime=os.clock(); lastActionWasCapsule=false
     if not fastCapsule then hub.actionWaitUntil=0 end
     if name=="brew" then
         hub.v3.brewInFlight=true
@@ -700,7 +702,7 @@ local function act(m,name,...)
     if type(res)~="table" then status(m,"Invalid server response"); return false end
     if res.ok==true then lastActionWasCapsule=fastCapsule; m.count=m.count+1; return true,res end
     -- A definitive refusal may not publish a new state. Do not deadlock all modules.
-    if res and res.ok==false and res.msg and res.msg~="Connection problem" then actionSnapshot=nil end
+    if not lobbyAction and res and res.ok==false and res.msg and res.msg~="Connection problem" then actionSnapshot=nil end
     hub.v3.log(m.id,name..": "..tostring(res and res.msg or "no reply")); status(m,"Rejected: "..tostring(res and res.msg or "no reply")); return false,res
 end
 -- Navigation uses the game's own pages and buttons. Don't interrupt active forge/race.
@@ -2154,6 +2156,56 @@ hub.modules.meteors.interval=math.max(0.65,EventConfig.Meteor.minGap+0.05)
 -- Ordinary presents never request a page switch.
 -- Mining/alchemy use existing state/action functions and do not steal focus.
 local lastJoin=-math.huge
+-- Raid and sled share one reservation. Native start/end events confirm transitions.
+do
+    local F={owner=nil,deadline=0,phase="idle"}
+    hub.eventFlow=F
+    function F.release(mode)
+        if F.owner==mode then F.owner=nil; F.deadline=0; F.phase="idle" end
+    end
+    function F.reserve(mode,seconds)
+        if F.owner then return false end
+        F.owner=mode; F.deadline=os.clock()+seconds; F.phase="starting"; return true
+    end
+    function F.running(mode)
+        F.owner=mode; F.phase="running"; F.deadline=os.clock()+15
+    end
+    function F.refresh()
+        if raidRoot() then F.running("raid")
+        elseif inRace() then F.running("race")
+        elseif F.owner and os.clock()>=F.deadline then F.release(F.owner) end
+    end
+    function F.raceAvailable()
+        return hub.modules.race.enabled and Store.state~=nil and Store.state.winter~=nil and Winter.active(Store.now())
+    end
+    function F.can(mode)
+        F.refresh()
+        if F.owner or raidRoot() or inRace() then return false end
+        local raid=hub.modules.raidrepeat
+        local both=raid and raid.enabled and F.raceAvailable() and F.raidReady and F.raidReady()
+        if not both then return true end
+        return (hub.v3.eventTurn or "raid")==mode
+    end
+    function F.finish(mode)
+        if F.owner and F.owner~=mode then return end
+        F.release(mode)
+        local nextMode=mode=="raid" and "race" or "raid"
+        if hub.v3.eventTurn~=nextMode then
+            hub.v3.eventTurn=nextMode; hub.v3.nextSaveCheck=0
+        end
+    end
+    local sledRemote=find(find(RSStorage,"Remotes"),"Sled")
+    if sledRemote and sledRemote:IsA("RemoteEvent") then connect(sledRemote.OnClientEvent,function(p)
+        if type(p)~="table" then return end
+        if p.t=="lobby" and type(p.racers)=="table" then
+            for _,r in ipairs(p.racers) do
+                if tostring(r.id)==tostring(Players.LocalPlayer.UserId) then F.running("race"); break end
+            end
+        elseif p.t=="end" and (F.owner=="race" or hub.modules.race.enabled and p.mine~=nil) then
+            lastRaceJoin=os.clock(); F.finish("race")
+        end
+    end) end
+end
 -- A result popup is created by SledView only after the server's end event.
 -- Close exactly that popup, then let the existing race-entry path join again.
 local raceResultHandled=weak()
@@ -2166,15 +2218,16 @@ local function raceResultClose(m,current)
         if o:IsA("GuiButton") and o:GetAttribute("Skin")=="close" and visible(o) then closeButton=o end
     end
     if not titleFound or not closeButton then return false end
-    if raceResultHandled[current] then return true end
-    -- The stock close handler destroys the popup after its 0.16s animation.
-    -- Retry only if sending the close signal itself fails.
+    local previous=raceResultHandled[current]
+    if previous and os.clock()-previous<2 then return true end
+    -- Close the result, never use RACE AGAIN. Keep the entry cooldown.
     local ok=pcall(firesignal,closeButton.Activated)
     if ok then
-        raceResultHandled[current]=true
-        lastJoin,lastRaceJoin=-math.huge,-math.huge
-        resetRace()
-        status(m,"Finished | next race pending")
+        raceResultHandled[current]=os.clock()
+        if not previous then
+            lastRaceJoin=os.clock(); hub.eventFlow.finish("race"); resetRace()
+        end
+        status(m,"Finished | waiting for next turn")
     end
     return true
 end
@@ -2968,7 +3021,7 @@ do
     end,function() sent=weak() end)
     hub.modules.raidrevive.tapGap=positiveRate(Delve.ReviveTapGap,0.12)
 
-    -- Replay is armed only by a real raid end packet; no auto-join or auto-invite.
+    -- Replay retains the confirmed roster; solo restoration never joins or invites other players.
     local replay,party,original=nil,nil,nil
     local restoreAttempt,partyKnown=0,false
     local function validDiff(id)
@@ -3017,79 +3070,104 @@ do
         end
         table.sort(ids); return table.concat(ids,",")
     end
+    hub.raidLobbyOverlay=function()
+        local o=topRaidOverlay()
+        if o and o.ZIndex==50 and raidTitle(o,"ABYSSAL RAID") then return o end
+    end
     local function replayStop(m,msg)
-        replay=nil; status(m,msg); m.replayHalted=true
+        replay=nil; hub.eventFlow.release("raid"); status(m,msg); m.replayHalted=true
+    end
+    local function preferredSolo(V)
+        if validDiff(V.soloRaid) then return V.soloRaid end
+        if party and rosterKey(party)==tostring(Players.LocalPlayer.UserId) and validDiff(party.diff) then return party.diff end
+        return Delve.Diffs[1] and Delve.Diffs[1].id
+    end
+    local function requestStart(m)
+        local F=hub.eventFlow
+        if not F.reserve("raid",15) then return end
+        local ok=act(m,"delveStart")
+        if not ok and F.phase=="starting" then F.release("raid") end
+        if ok then status(m,"Waiting for confirmed raid start") end
     end
     local repeatRaid=register("raidrepeat","Auto Replay","Repeat completed raids as party leader",0.25,function(m)
         local a=replay
+        local V,F=hub.v3,hub.eventFlow
         if not replayRemote then status(m,"Raid event monitor unavailable"); return end
-        if not a then
-            local V=hub.v3
-            if V.restoreSolo and validDiff(V.soloRaid) and not m.replayHalted and not raidRoot() and Store.state and Store.state.tutorialDone and hub.layoutReady() and not inRace() and not inForge() and not modal() and not (hub.priorityWork and hub.priorityWork()) and os.clock()>=restoreAttempt then
-                restoreAttempt=os.clock()+5
-                if not party then
-                    act(m,"delveCreate")
-                elseif rosterKey(party)==tostring(Players.LocalPlayer.UserId) and tostring(party.owner)==tostring(Players.LocalPlayer.UserId) and not party.running then
-                    if party.diff~=V.soloRaid then act(m,"delveDiff",V.soloRaid) else act(m,"delveStart") end
-                end
+        local now=os.clock()
+        local o=topRaidOverlay()
+        -- Results must be resolved even when sled or another priority owns the next turn.
+        if a and not raidRoot() and hub.layoutReady() and now>=a.next then
+            if raidEggOverlay(o) and a.rewardPet then
+                local b=byText(o,"OK")
+                if b and (not a.eggPressed or now-a.eggPressed>=3) and emit(m,b) then a.eggPressed=now; a.next=now+0.6 end
+                status(m,"Waiting for raid pet reward"); return
+            end
+            if resultOverlay(o,a.won) then
+                local b=byText(o,a.won and "AWESOME!" or "OK")
+                if b and (not a.resultPressed or now-a.resultPressed>=3) and emit(m,b) then a.resultPressed=now; a.next=now+0.7 end
+                status(m,"Closing raid result"); return
+            end
+        end
+        if m.replayHalted then return end
+        if not Store.state or not Store.state.tutorialDone or not hub.layoutReady() or inForge() or hub.frostveilRaidOpen() or (V.siegeActive and V.siegeActive()) or hub.nativeCraftBusy() then return end
+        if not F.can("raid") or (hub.priorityWork and hub.priorityWork()) then
+            if a then a.ended=now end
+            status(m,F.owner=="raid" and "Waiting for raid confirmation / result" or "Waiting for next turn / priority task"); return
+        end
+        if a and now<a.next then return end
+        if o and o~=hub.raidLobbyOverlay() then status(m,"Waiting for other dialog"); return end
+        if a and now-a.ended>90 then replayStop(m,"Raid replay timed out; start manually"); return end
+        if now<restoreAttempt then return end
+        restoreAttempt=now+5
+        if a then
+            if not party then
+                -- Only a previously confirmed solo roster can be restored automatically.
+                if V.restoreSolo and a.roster==tostring(Players.LocalPlayer.UserId) and validDiff(a.diff) then
+                    V.soloRaid=a.diff; replay=nil; act(m,"delveCreate")
+                elseif partyKnown then replayStop(m,"Raid lobby missing; start manually") end
                 return
             end
-            if not m.replayHalted then status(m,raidRoot() and "Waiting for raid result" or "Start the first raid manually") end
-            return
-        end
-        local now=os.clock()
-        if hub.priorityWork and hub.priorityWork() and not raidRoot() then
-            local overlay=topRaidOverlay()
-            if not resultOverlay(overlay,a.won) and not raidEggOverlay(overlay) then
-                a.ended=now; status(m,"Waiting for priority task"); return
+            if tostring(party.owner)~=tostring(Players.LocalPlayer.UserId) then replayStop(m,"Waiting for party leader"); return end
+            if not a.roster or not a.diff or party.diff~=a.diff or rosterKey(party)~=a.roster then
+                replayStop(m,"Raid party or difficulty changed; start manually"); return
             end
+            if party.running then status(m,"Waiting for raid lobby"); return end
+            requestStart(m); return
         end
-        if now-a.ended>90 then replayStop(m,"Raid replay timed out; start manually"); return end
-        if now<a.next or raidRoot() or not hub.layoutReady() then return end
-        local o=topRaidOverlay()
-        if raidEggOverlay(o) and a.rewardPet then
-            local b=byText(o,"OK")
-            if b and not a.eggPressed and emit(m,b) then a.eggPressed=true; a.next=now+0.6 end
-            status(m,"Waiting for raid pet reward"); return
-        end
-        if resultOverlay(o,a.won) then
-            if not a.resultPressed then
-                local b=byText(o,a.won and "AWESOME!" or "OK")
-                if b and emit(m,b) then a.resultPressed=true; a.next=now+0.7 end
-            end
-            status(m,"Closing raid result"); return
-        end
-        if not o then status(m,"Waiting for raid lobby"); return end
-        if not raidTitle(o,"ABYSSAL RAID") then status(m,"Waiting for other dialog"); return end
-        if a.startPressed then status(m,"Waiting for raid start"); return end
+        if not V.restoreSolo then status(m,"Start the first raid manually"); return end
+        local wanted=preferredSolo(V)
+        if not validDiff(wanted) then status(m,"Select a raid difficulty manually"); return end
         if not party then
-            if byText(o,"CREATE LOBBY") then replayStop(m,"Raid lobby missing; start manually")
-            else status(m,"Waiting for raid lobby") end
-            return
-        end
-        if tostring(party.owner)~=tostring(Players.LocalPlayer.UserId) then replayStop(m,"Waiting for party leader"); return end
-        if not a.roster or not a.diff or party.diff~=a.diff or rosterKey(party)~=a.roster then
-            replayStop(m,"Raid party or difficulty changed; start manually"); return
-        end
-        if party.running then status(m,"Waiting for raid lobby"); return end
-        local b=byText(o,"START!")
-        if b and emit(m,b) then a.startPressed=true; a.next=now+1; status(m,"Waiting for raid start") end
+            act(m,"delveCreate"); status(m,"Restoring solo raid lobby")
+        elseif rosterKey(party)==tostring(Players.LocalPlayer.UserId) and tostring(party.owner)==tostring(Players.LocalPlayer.UserId) and not party.running then
+            if party.diff~=wanted then act(m,"delveDiff",wanted)
+            else requestStart(m) end
+        else status(m,"Waiting for confirmed solo lobby") end
     end,function()
         local m=hub.modules.raidrepeat
         m.replayHalted=false
         if not m.enabled then replay=nil end
     end)
+    hub.eventFlow.raidReady=function()
+        return repeatRaid.enabled and not repeatRaid.replayHalted and (replay~=nil or hub.v3.restoreSolo)
+    end
     if replayRemote and replayRemote:IsA("RemoteEvent") then connect(replayRemote.OnClientEvent,function(p)
         if type(p)~="table" then return end
         if p.t=="lobby" then party=p.party; partyKnown=true
         elseif p.t=="start" then
             original={diff=(party and party.diff),roster=rosterKey(party)}
             local V=hub.v3
-            V.soloRaid=(partyKnown and original.roster==tostring(Players.LocalPlayer.UserId) and validDiff(original.diff)) and original.diff or nil
+            hub.eventFlow.running("raid")
+            -- A missing initial lobby packet is not proof that the saved difficulty is invalid.
+            if partyKnown and original.roster then
+                V.soloRaid=(original.roster==tostring(Players.LocalPlayer.UserId) and validDiff(original.diff)) and original.diff or nil
+            end
             V.save(true)
             -- When the initial lobby packet is absent, fail closed rather than guess.
             replay=nil; repeatRaid.replayHalted=false
+        elseif p.t=="tick" and hub.eventFlow.owner=="raid" then hub.eventFlow.running("raid")
         elseif p.t=="end" then
+            if repeatRaid.enabled or hub.eventFlow.owner=="raid" then hub.eventFlow.finish("raid") end
             if repeatRaid.enabled then
                 local now=os.clock()
                 replay={ended=now,next=now+(p.won and 1.8 or 1.1),won=p.won==true,
@@ -3101,7 +3179,11 @@ do
             original=nil
         end
     end) end
-    hub.raidReplayPending=function() return repeatRaid.enabled and replay~=nil and os.clock()-replay.ended<=90 end
+    hub.raidReplayPending=function()
+        if not repeatRaid.enabled then return false end
+        local F=hub.eventFlow; F.refresh()
+        return F.owner=="raid" or (replay~=nil and F.can("raid"))
+    end
 end
 
 -- Shared native-order validation, alchemy stock planner and passive raid tracking.
@@ -3179,7 +3261,6 @@ end
 
 local function navigation()
     if not hub.capabilities.signals then return end
-    if hub.raidReplayPending and hub.raidReplayPending() and not (hub.priorityWork and hub.priorityWork()) then return end
     if hub.frostveilRaidOpen() then return end
     if not hub.alive or not Store.state or inForge() or inRace() or raidRoot() or (hub.v3.siegeActive and hub.v3.siegeActive()) then return end
     if not Store.state.tutorialDone then return end
@@ -3187,6 +3268,15 @@ local function navigation()
     local current=modal()
     if ownedModal and not ownedModal.Parent then ownedModal,ownedType=nil,nil end
     if raceResultClose(m.race,current) then return end
+    local F=hub.eventFlow; F.refresh()
+    local priority=hub.priorityWork and hub.priorityWork()
+    -- A raid lobby is not a running raid. Yield only this known lobby, never rewards or invitations.
+    if current and hub.raidLobbyOverlay and current==hub.raidLobbyOverlay() and (priority or not m.raidrepeat.enabled or not F.can("raid")) and not F.owner then
+        if (m.raidrepeat.enabled or m.race.enabled or priority) and os.clock()-navLast>1 then closePopup(current) end
+        return
+    end
+    if F.owner then return end
+    if hub.raidReplayPending and hub.raidReplayPending() and not priority then return end
     local bc=Adventure.Boss
     local cycle=bossCycle(now)
     if ownedType=="boss" and bossFinishedUI(ownedModal) then
@@ -3242,7 +3332,7 @@ local function navigation()
     end
     if m.blast.enabled and charges(Store.state)>0 then openModal("blast"); return end
     if ownedType=="blast" then closeOwned(); return end
-    local raceReady=m.race.enabled and winterActive and os.clock()-lastJoin>=65 and os.clock()-lastRaceJoin>=15
+    local raceReady=m.race.enabled and winterActive and F.can("race") and os.clock()-lastJoin>=65 and os.clock()-lastRaceJoin>=15
     if hub.questForgeWantsPage() then
         if raceReady then status(m.race,"Waiting for Greg forge") end
         openPage("Forge"); return
@@ -3252,8 +3342,11 @@ local function navigation()
         if frostOpen(true) then
             local b=buttonBy(find(hub.pageReady("Mine"),"Frostpeak"),function(o) return o.Name=="SledRace" end)
             if b and screen(b) then
-                lastJoin=os.clock(); lastRaceJoin=lastJoin; raceSeen[b]=true
-                if emit(m.race,b) then hub.raceAfterSmith=false end
+                if F.reserve("race",80) then
+                    if emit(m.race,b) then
+                        lastJoin=os.clock(); lastRaceJoin=lastJoin; raceSeen[b]=true; hub.raceAfterSmith=false
+                    else F.release("race") end
+                end
             end
         end
         return
@@ -4370,7 +4463,7 @@ local function toggle(m,value)
         if not value and hub.mineTransaction==m then hub.mineTransaction=nil end
         if value and not m.batchPending and hub.v3.mineRecovery and hub.v3.mineRecovery[m.id] then Econ.markBatch(m,false) end
     end
-    if m.id=="race" and value then raceSeen=weak(); lastRaceJoin=-math.huge end
+    if m.id=="race" and value then raceSeen=weak() end
     if hub.v3.readyToSave and not hub.v3.closing then hub.v3.nextSaveCheck=0 end
 end
 local function panel(p,h,ord)
