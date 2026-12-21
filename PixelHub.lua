@@ -1,4 +1,4 @@
--- PIXEL HUB v3.39 | Client build 2026-12-20 15:55:50
+-- PIXEL HUB v3.40 | Client build 2026-12-20 15:55:50
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -458,7 +458,7 @@ local EventConfig=require(cfg.Events)
 do
     local V={horizon=900,depth=3,transport=false,storage=false,unlock=false,dry=false,eco=false,
         targets={},mineGoals={},switchProfiles={},eventPolicy="Gifts first",logs={},journal={},recoveryMessage={},recoveryFresh={},recoveryAfter={},
-        saveMessage="Not saved",settingsVersion=1,resume=true,closeBlocking=true,language="en"}
+        saveMessage="Not saved",settingsVersion=1,resume=true,closeBlocking=true,restoreSolo=true,language="en"}
     hub.v3=V
     local Http=game:GetService("HttpService")
     V.path="PixelHub_v3_"..tostring(game.PlaceId).."_"..tostring(Players.LocalPlayer.UserId)..".json"
@@ -512,6 +512,8 @@ do
         for _,k in ipairs({"transport","storage","unlock","eco","dry"}) do V[k]=data[k]==true end
         V.resume=data.resume~=false
         V.closeBlocking=data.closeBlocking~=false
+        V.restoreSolo=data.restoreSolo~=false
+        V.soloRaid=type(data.soloRaid)=="string" and data.soloRaid or nil
         V.language=data.language=="ru" and "ru" or "en"
         if data.eventPolicy=="Gifts first" or data.eventPolicy=="Boss first" then V.eventPolicy=data.eventPolicy end
         if type(data.targets)=="table" then
@@ -561,7 +563,7 @@ do
     function V.save(force)
         if V.saving then return false end
         local switches={}; for id,m in pairs(hub.modules) do if id~="questforge" then switches[id]=m.enabled==true end end
-        local data={version=1,account=V.path,horizon=V.horizon,depth=V.depth,transport=V.transport,storage=V.storage,unlock=V.unlock,eco=V.eco,dry=V.dry,resume=V.resume,closeBlocking=V.closeBlocking,language=V.language,
+        local data={version=1,account=V.path,horizon=V.horizon,depth=V.depth,transport=V.transport,storage=V.storage,unlock=V.unlock,eco=V.eco,dry=V.dry,resume=V.resume,closeBlocking=V.closeBlocking,restoreSolo=V.restoreSolo,soloRaid=V.soloRaid,language=V.language,
             targets=V.targets,switchProfiles=V.switchProfiles,eventPolicy=V.eventPolicy,potions=hub.potions,
             switches=switches,selectedRecipe=hub.selectedRecipe,batch=hub.batch,mineRecovery=V.mineRecovery or {},mineGoals=V.mineGoals or {}}
         local Q=hub.smithOrders
@@ -2968,6 +2970,11 @@ do
 
     -- Replay is armed only by a real raid end packet; no auto-join or auto-invite.
     local replay,party,original=nil,nil,nil
+    local restoreAttempt,partyKnown=0,false
+    local function validDiff(id)
+        for _,d in ipairs(Delve.Diffs) do if d.id==id then return true end end
+        return false
+    end
     local replayRemote=find(find(RSStorage,"Remotes"),"Delve")
     local function topRaidOverlay()
         local top
@@ -3017,6 +3024,16 @@ do
         local a=replay
         if not replayRemote then status(m,"Raid event monitor unavailable"); return end
         if not a then
+            local V=hub.v3
+            if V.restoreSolo and validDiff(V.soloRaid) and not m.replayHalted and not raidRoot() and Store.state and Store.state.tutorialDone and hub.layoutReady() and not inRace() and not inForge() and not modal() and not (hub.priorityWork and hub.priorityWork()) and os.clock()>=restoreAttempt then
+                restoreAttempt=os.clock()+5
+                if not party then
+                    act(m,"delveCreate")
+                elseif rosterKey(party)==tostring(Players.LocalPlayer.UserId) and tostring(party.owner)==tostring(Players.LocalPlayer.UserId) and not party.running then
+                    if party.diff~=V.soloRaid then act(m,"delveDiff",V.soloRaid) else act(m,"delveStart") end
+                end
+                return
+            end
             if not m.replayHalted then status(m,raidRoot() and "Waiting for raid result" or "Start the first raid manually") end
             return
         end
@@ -3064,9 +3081,12 @@ do
     end)
     if replayRemote and replayRemote:IsA("RemoteEvent") then connect(replayRemote.OnClientEvent,function(p)
         if type(p)~="table" then return end
-        if p.t=="lobby" then party=p.party
+        if p.t=="lobby" then party=p.party; partyKnown=true
         elseif p.t=="start" then
             original={diff=(party and party.diff),roster=rosterKey(party)}
+            local V=hub.v3
+            V.soloRaid=(partyKnown and original.roster==tostring(Players.LocalPlayer.UserId) and validDiff(original.diff)) and original.diff or nil
+            V.save(true)
             -- When the initial lobby packet is absent, fail closed rather than guess.
             replay=nil; repeatRaid.replayHalted=false
         elseif p.t=="end" then
@@ -3406,7 +3426,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.39: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.40: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -3866,6 +3886,7 @@ do
         ["Void Dragonling"]="Дракончик пустоты",
         ["Crimson Warlord"]="Багровый военачальник",
         ["Adaptive Forge"]="Автоковка",
+        ["Restore Solo Raid"]="Восстанавливать соло-рейд",
         ["Auto Close Blocking Windows"]="Закрывать мешающие окна",
         ["Auto Close Ads"]="Автозакрытие рекламы",
         ["Projected cash"]="Прогноз дохода",
@@ -4315,7 +4336,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.39  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.40  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4686,12 +4707,13 @@ do
         hub.locale.refresh()
         V.queueChanged()
     end)
-    local pref=panel(st,184,1)
+    local pref=panel(st,224,1)
     label(pref,"Event priority",11,5,280,22,12,C.accent,true)
     cycle(pref,{"Boss first","Gifts first"},V.eventPolicy,10,29,285,30,function(v) V.eventPolicy=v end)
     option(pref,"eco","Performance mode",65)
     option(pref,"closeBlocking","Auto Close Blocking Windows",101)
-    textBlock(pref,"Does not slow down forge timing, boss taps or raid reactions. Smaller beam and slower GUI refresh.",11,141,280,37,11,C.muted)
+    option(pref,"restoreSolo","Restore Solo Raid",141)
+    textBlock(pref,"Does not slow down forge timing, boss taps or raid reactions. Smaller beam and slower GUI refresh.",11,181,280,37,11,C.muted)
     local persistence=panel(st,193,2)
     label(persistence,"Settings & session queues",11,5,280,22,12,C.accent,true)
     local save=btn(persistence,"SAVE",10,31,285,31,C.on)
@@ -4805,7 +4827,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.39  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.40  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -5041,7 +5063,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.39] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.40] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
