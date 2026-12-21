@@ -1,4 +1,4 @@
--- PIXEL HUB v3.38 | Client build 2026-12-20 15:55:50
+-- PIXEL HUB v3.39 | Client build 2026-12-20 15:55:50
 -- Uses existing GUI signals and the game's StateStore.act for economic actions.
 -- No anti-cheat bypass or human-input spoofing guarantees.
 local Players = game:GetService("Players")
@@ -458,7 +458,7 @@ local EventConfig=require(cfg.Events)
 do
     local V={horizon=900,depth=3,transport=false,storage=false,unlock=false,dry=false,eco=false,
         targets={},mineGoals={},switchProfiles={},eventPolicy="Gifts first",logs={},journal={},recoveryMessage={},recoveryFresh={},recoveryAfter={},
-        saveMessage="Not saved",settingsVersion=1,resume=true,language="en"}
+        saveMessage="Not saved",settingsVersion=1,resume=true,closeBlocking=true,language="en"}
     hub.v3=V
     local Http=game:GetService("HttpService")
     V.path="PixelHub_v3_"..tostring(game.PlaceId).."_"..tostring(Players.LocalPlayer.UserId)..".json"
@@ -511,6 +511,7 @@ do
         V.depth=V.num(data.depth,3,5,3)
         for _,k in ipairs({"transport","storage","unlock","eco","dry"}) do V[k]=data[k]==true end
         V.resume=data.resume~=false
+        V.closeBlocking=data.closeBlocking~=false
         V.language=data.language=="ru" and "ru" or "en"
         if data.eventPolicy=="Gifts first" or data.eventPolicy=="Boss first" then V.eventPolicy=data.eventPolicy end
         if type(data.targets)=="table" then
@@ -560,7 +561,7 @@ do
     function V.save(force)
         if V.saving then return false end
         local switches={}; for id,m in pairs(hub.modules) do if id~="questforge" then switches[id]=m.enabled==true end end
-        local data={version=1,account=V.path,horizon=V.horizon,depth=V.depth,transport=V.transport,storage=V.storage,unlock=V.unlock,eco=V.eco,dry=V.dry,resume=V.resume,language=V.language,
+        local data={version=1,account=V.path,horizon=V.horizon,depth=V.depth,transport=V.transport,storage=V.storage,unlock=V.unlock,eco=V.eco,dry=V.dry,resume=V.resume,closeBlocking=V.closeBlocking,language=V.language,
             targets=V.targets,switchProfiles=V.switchProfiles,eventPolicy=V.eventPolicy,potions=hub.potions,
             switches=switches,selectedRecipe=hub.selectedRecipe,batch=hub.batch,mineRecovery=V.mineRecovery or {},mineGoals=V.mineGoals or {}}
         local Q=hub.smithOrders
@@ -3020,6 +3021,12 @@ do
             return
         end
         local now=os.clock()
+        if hub.priorityWork and hub.priorityWork() and not raidRoot() then
+            local overlay=topRaidOverlay()
+            if not resultOverlay(overlay,a.won) and not raidEggOverlay(overlay) then
+                a.ended=now; status(m,"Waiting for priority task"); return
+            end
+        end
         if now-a.ended>90 then replayStop(m,"Raid replay timed out; start manually"); return end
         if now<a.next or raidRoot() or not hub.layoutReady() then return end
         local o=topRaidOverlay()
@@ -3152,7 +3159,7 @@ end
 
 local function navigation()
     if not hub.capabilities.signals then return end
-    if hub.raidReplayPending and hub.raidReplayPending() then return end
+    if hub.raidReplayPending and hub.raidReplayPending() and not (hub.priorityWork and hub.priorityWork()) then return end
     if hub.frostveilRaidOpen() then return end
     if not hub.alive or not Store.state or inForge() or inRace() or raidRoot() or (hub.v3.siegeActive and hub.v3.siegeActive()) then return end
     if not Store.state.tutorialDone then return end
@@ -3174,7 +3181,19 @@ local function navigation()
     -- Resolve the final animation even if the user disabled Blast Master mid-blast.
     local busyBlast=hub.blastInFlight()
     if not busyBlast and hub.finishBlast() then return end
-    if current and current~=ownedModal then return end -- other user windows are untouched
+    if current and current~=ownedModal then
+        if hub.v3.closeBlocking and hub.priorityWork and hub.priorityWork() and not busyBlast then
+            local protected=false
+            for _,d in ipairs(current:GetDescendants()) do
+                if d:IsA("TextLabel") or d:IsA("TextButton") then
+                    local t=string.upper(d.Text or "")
+                    if t:find("REWARD",1,true) or t:find("CONFIRM",1,true) or t:find("AWESOME!",1,true) or t:find("RAID",1,true) or t:find("TREASURE MAP",1,true) then protected=true; break end
+                end
+            end
+            if not protected and os.clock()-navLast>1 then closePopup(current) end
+        end
+        return
+    end
     if busyBlast and ownedType=="blast" and current==ownedModal then return end
     if not hub.layoutReady() then return end
     -- No fixed 12-second cooldown: native board reconstruction marks the end.
@@ -3221,6 +3240,19 @@ local function navigation()
     end
     -- Normal gifts are collected only if Frostpeak is already visible.
     -- State-based modules run in the background; no navigation for them.
+end
+
+hub.priorityWork=function()
+    local m=hub.modules; local s=Store.state
+    if not s then return false end
+    local now=Store.now(); local _,event=EventConfig.active(now)
+    local bc=Adventure.Boss
+    return (m.goldenveins and m.goldenveins.enabled and m.goldenveins.pending~=nil)
+        or (m.gifts.enabled and giftMode()~=nil)
+        or (m.meteors.enabled and event=="meteor")
+        or (m.boss.enabled and (now-bc.offset)%bc.every<bc.duration and finishedBossCycle~=bossCycle(now))
+        or (m.blast.enabled and charges(s)>0)
+        or hub.questForgeWantsPage() or hub.smithWantsPage()
 end
 
 -- Update 1.5: native bonus actions and UI, independent of other switches.
@@ -3374,7 +3406,7 @@ do
             or (V.queueHold.brew and (id=="brew" or id=="smartbrew"))
     end
 end
--- v3.38: display-only localization; game UI strings and internal IDs are never translated.
+-- v3.39: display-only localization; game UI strings and internal IDs are never translated.
 do
     local L={records=setmetatable({}, {__mode="k"}),cache={},cacheCount=0,buckets={}}
     hub.locale=L
@@ -3834,6 +3866,7 @@ do
         ["Void Dragonling"]="Дракончик пустоты",
         ["Crimson Warlord"]="Багровый военачальник",
         ["Adaptive Forge"]="Автоковка",
+        ["Auto Close Blocking Windows"]="Закрывать мешающие окна",
         ["Auto Close Ads"]="Автозакрытие рекламы",
         ["Projected cash"]="Прогноз дохода",
         ["Potion / batch"]="Зелье / партия",
@@ -4282,7 +4315,7 @@ corner(main,14); new("UIStroke",main,{Color=C.off,Thickness=1})
 local scale=new("UIScale",main,{Scale=1})
 local header=new("Frame",main,{Size=UDim2.fromOffset(330,60),BackgroundTransparency=1,Active=true})
 label(header,"PIXEL HUB",14,7,210,25,20,C.accent,true)
-local layoutLabel=label(header,"v3.38  /  Detecting layout",14,32,232,17,11,C.muted)
+local layoutLabel=label(header,"v3.39  /  Detecting layout",14,32,232,17,11,C.muted)
 local collapse=btn(header,"-",254,12,30,30)
 local close=btn(header,"X",290,12,28,30)
 local body=new("Frame",main,{Position=UDim2.fromOffset(0,60),Size=UDim2.fromOffset(330,450),BackgroundTransparency=1})
@@ -4653,11 +4686,12 @@ do
         hub.locale.refresh()
         V.queueChanged()
     end)
-    local pref=panel(st,144,1)
+    local pref=panel(st,184,1)
     label(pref,"Event priority",11,5,280,22,12,C.accent,true)
     cycle(pref,{"Boss first","Gifts first"},V.eventPolicy,10,29,285,30,function(v) V.eventPolicy=v end)
     option(pref,"eco","Performance mode",65)
-    textBlock(pref,"Does not slow down forge timing, boss taps or raid reactions. Smaller beam and slower GUI refresh.",11,101,280,37,11,C.muted)
+    option(pref,"closeBlocking","Auto Close Blocking Windows",101)
+    textBlock(pref,"Does not slow down forge timing, boss taps or raid reactions. Smaller beam and slower GUI refresh.",11,141,280,37,11,C.muted)
     local persistence=panel(st,193,2)
     label(persistence,"Settings & session queues",11,5,280,22,12,C.accent,true)
     local save=btn(persistence,"SAVE",10,31,285,31,C.on)
@@ -4771,7 +4805,7 @@ local function fitHub()
             p.Size=UDim2.fromOffset(310,math.max(68,panelHeight-170))
         end
         dragging=false; dragInput=nil
-        layoutLabel.Text="v3.38  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
+        layoutLabel.Text="v3.39  /  "..hub.layout.mode.."  /  "..math.floor(w).."x"..math.floor(h)
     end
     local x,y=main.Position.X.Offset,main.Position.Y.Offset
     local cx,cy=clampPosition(x,y)
@@ -4849,7 +4883,7 @@ local function run(m,dt)
     if not coinSell and not liveForge and hub.v3.siegeActive and hub.v3.siegeActive() and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for Frost Siege"); return end
     end
-    if not coinSell and not liveForge and (raidRoot() or (hub.raidReplayPending and hub.raidReplayPending())) and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
+    if not coinSell and not liveForge and (raidRoot() or (hub.raidReplayPending and hub.raidReplayPending() and not hub.priorityWork())) and m.id:sub(1,4)~="raid" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending then
         if maintain then m.maintenanceOnly=true else status(m,"Paused for raid"); return end
     end
     if not coinSell and m.id~="forge" and m.id~="smithnative" and m.id~="questforge" and m.id~="race" and m.id~="ads" and m.id~="lode" and not m.cleanup and not m.batchPending and (inForge() or inRace() or hub.nativeCraftBusy()) then
@@ -5007,7 +5041,7 @@ connect(RS.Heartbeat,function(dt)
         fitHub()
     end
 end)
-print("[Pixel Hub v3.38] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
+print("[Pixel Hub v3.39] Ready. Adaptive Tall / Wide / Phone; saved switches restored if enabled.")
 
 end
 buildHubUI()
