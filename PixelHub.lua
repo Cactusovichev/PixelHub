@@ -2288,10 +2288,30 @@ do
             end
         end
     end
+    -- 2026-12-22: Forge.showResult now uses NEW GEAR!; the stock X
+    -- remains a UIKit button with Skin=close. Accept both client builds.
+    local function isForgeResult(p)
+        if not p or not visible(p) then return false end
+        for _,d in ipairs(p:GetDescendants()) do
+            local title=d:GetAttribute("ExpTitle")
+            if title=="FORGED!" or title=="NEW GEAR!" then return true end
+            if d:IsA("TextLabel") and (d.Text=="FORGED!" or d.Text=="NEW GEAR!")
+                and d.Parent and d.Parent:GetAttribute("Skin")=="banner" then return true end
+        end
+        return false
+    end
+    hub.isForgeResult=isForgeResult
+    local closeAttempts=weak()
     local function closeResult(m,p)
-        if not textExists(p,"FORGED!") then return false end
+        if not isForgeResult(p) or modal()~=p then return false end
         local b=buttonBy(p,function(o) return o:GetAttribute("Skin")=="close" end)
-        return b and emit(m,b)
+        if not b or not screen(b) then return false end
+        local now=os.clock()
+        local a=closeAttempts[p]
+        if not a or a.button~=b then a={button=b,at=now,tries=0}; closeAttempts[p]=a; return false end
+        if a.tries>=5 or now-a.at<0.7 then return false end
+        a.at=now; a.tries=a.tries+1
+        return emit(m,b)
     end
     -- Old sessions may have an unfinished manual FIFO order. Quest jobs are
     -- transient; after reconnect their next action is determined by Greg.
@@ -2301,6 +2321,14 @@ do
         nativePending=nil; Q.nativePending=nil
     end
     local nativeMode,questMode,questOrder
+    -- Adaptive Forge has no FIFO result to reconcile. The native/quest
+    -- modes must finish inventory verification before using the same X.
+    hub.closeManualForgeResult=function(p)
+        if nativePending or hub.v3.queueHold.forge or not forge.enabled or not isForgeResult(p) then return false end
+        closeResult(forge,p)
+        status(forge,"Closing forge result")
+        return true
+    end
     local function pendingOwner()
         return nativePending and (nativePending.order.quest and questMode or nativeMode)
     end
@@ -2657,13 +2685,13 @@ do
             local a=nativePending
             local safe,why=nativeSellSafe(a.order,s)
             if not safe and not a.resolved then nativeHalt(m,why); return end
+            local pop=modal()
+            if isForgeResult(pop) then nativeResolve(m,a,pop,s); return end
             if Minigame.active or inForge() then
                 a.lastActivity=os.clock()
                 status(m,isQuest and (a.order.quest=="crafts" and "Greg: quick stone forge / SKIP" or "Greg: stone S-grade farming") or ("Native AUTO: "..Items.Types[a.order.kind].name.." / "..a.order.quality))
                 return
             end
-            local pop=modal()
-            if pop and textExists(pop,"FORGED!") then nativeResolve(m,a,pop,s); return end
             if pop then status(m,"Waiting for other dialog"); return end
             if a.resolved then
                 local stop=Minigame.stopped and not a.resumeRequested
@@ -3268,6 +3296,12 @@ local function navigation()
     local current=modal()
     if ownedModal and not ownedModal.Parent then ownedModal,ownedType=nil,nil end
     if raceResultClose(m.race,current) then return end
+    -- Never let unrelated navigation dismiss a result before the owner
+    -- has verified/recorded it. Manual Adaptive Forge closes only via X.
+    if hub.isForgeResult and hub.isForgeResult(current) then
+        if hub.closeManualForgeResult then hub.closeManualForgeResult(current) end
+        return
+    end
     local F=hub.eventFlow; F.refresh()
     local priority=hub.priorityWork and hub.priorityWork()
     -- A raid lobby is not a running raid. Yield only this known lobby, never rewards or invitations.
@@ -4992,6 +5026,8 @@ local function run(m,dt)
     -- A visible forge round is already in progress. A stale event or replay
     -- reservation must not suppress the timing module for that existing round.
     local liveForge=(m.id=="forge" and inForge()) or (m.id=="questforge" and hub.questCleanup())
+        or (m.id=="smithnative" and hub.smithOrders.nativePending~=nil and not hub.smithOrders.nativePending.order.quest
+            and hub.isForgeResult and hub.isForgeResult(modal()))
     if hub.frostveilRaidOpen() and m.requiresSignals and not liveForge and m.id~="ads" and not m.cleanup then
         status(m,"Paused while Frostveil raid screen is open"); return
     end
