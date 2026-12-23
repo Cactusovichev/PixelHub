@@ -1637,16 +1637,48 @@ function hub.blastBoardActive(session)
     return session and session.popup and session.popup.Parent and session.board and session.board.Parent
         and session.board:IsDescendantOf(session.popup) and visible(session.board)
 end
+-- The final animation can destroy/rebuild the board without closing DIG SITE.
+-- Retain the exact popup until the native X actually removes it.
 function hub.finishBlast()
     local session=hub.blastSession
+    if not session and ownedType=="blast" and ownedModal and ownedModal.Parent then
+        session={popup=ownedModal}; hub.blastSession=session
+    end
     if not session then return false end
-    if not hub.blastBoardActive(session) then hub.blastSession=nil; return false end
-    if blastPending or charges(Store.state)>0 or modal()~=session.popup then return false end
-    local closed
-    if session.popup==ownedModal and ownedType=="blast" then closed=closeOwned()
-    else closed=closePopup(session.popup) end
-    if closed then hub.blastSession=nil; status(hub.modules.blast,"All dynamite used | closed"); return true end
-    return false
+    local p=session.popup
+    if not p or not p.Parent or not visible(p) then
+        if p==ownedModal and ownedType=="blast" then ownedModal,ownedType=nil,nil end
+        hub.blastSession=nil
+        if blastPending and blastPending.popup==p then blastPending=nil end
+        if session.closing then status(hub.modules.blast,"All dynamite used | closed") end
+        return false
+    end
+    local s=Store.state
+    if not s or not s.blast then return false end
+    if not session.closing and charges(s)>0 and hub.modules.blast.enabled then return false end
+    if hub.blastInFlight() then return true end
+    -- A timed-out request must not keep final-window cleanup locked forever.
+    if blastPending then
+        if blastPending.popup~=p or os.clock()-blastPending.at<20 then return true end
+        blastPending=nil
+    end
+    if modal()~=p then return false end
+    local known=false
+    for _,d in ipairs(p:GetDescendants()) do
+        if d:GetAttribute("ExpTitle")=="DIG SITE" or
+            (d:IsA("TextLabel") and d.Text=="DIG SITE" and d.Parent and d.Parent:GetAttribute("Skin")=="banner") then
+            known=true; break
+        end
+    end
+    if not known then return false end
+    session.closing=true
+    local now=os.clock()
+    if now-(session.closeAt or -math.huge)>=1 then
+        session.closeAt=now
+        closePopup(p)
+    end
+    status(hub.modules.blast,"Closing Blast Master")
+    return true
 end
 function hub.blastInFlight()
     local a=blastPending
@@ -1658,6 +1690,9 @@ function hub.blastInFlight()
     end
     local rebuilt=not a.button.Parent or not a.button:IsDescendantOf(a.popup)
     if a.accepted and rebuilt then blastPending=nil; return false end
+    if not a.popup.Parent or not visible(a.popup) then
+        if a.accepted or os.clock()-a.at>=20 then blastPending=nil; return false end
+    end
     return os.clock()-a.at<20
 end
 local function blastCell(a)
@@ -1675,6 +1710,10 @@ register("blast","Blast Master","All 63 cells | gold + Mega Blast",0.35,function
     local s=Store.state
     if not s or not s.blast then status(m,"Waiting for Blast Master"); return end
     local n=charges(s); local seed=s.blast.seed; local now=os.clock(); local p=modal()
+    if (hub.blastSession and hub.blastSession.closing) or n<1 then
+        if not hub.finishBlast() then status(m,"No dynamite") end
+        return
+    end
     if blastPending then
         local a=blastPending; local age=now-a.at
         local changed=seed~=a.seed or s.blast.charges~=a.rawCharges or s.blast.t~=a.chargeTime
@@ -3288,9 +3327,12 @@ do
 end
 
 local function navigation()
-    if not hub.capabilities.signals then return end
+    if not hub.capabilities.signals or not hub.alive then return end
+    -- Final Blast Master cleanup must run before event reservations can
+    -- block navigation. finishBlast verifies the exact native popup.
+    if hub.finishBlast() then return end
     if hub.frostveilRaidOpen() then return end
-    if not hub.alive or not Store.state or inForge() or inRace() or raidRoot() or (hub.v3.siegeActive and hub.v3.siegeActive()) then return end
+    if not Store.state or inForge() or inRace() or raidRoot() or (hub.v3.siegeActive and hub.v3.siegeActive()) then return end
     if not Store.state.tutorialDone then return end
     local m=hub.modules; local now=Store.now()
     local current=modal()
@@ -3342,10 +3384,7 @@ local function navigation()
     if not hub.layoutReady() then return end
     -- No fixed 12-second cooldown: native board reconstruction marks the end.
     if ownedType=="blast" and charges(Store.state)<1 then
-        if not busyBlast then
-            blastPending=nil; hub.blastSession=nil
-            if closeOwned() then status(m.blast,"All dynamite used | closed") end
-        end
+        hub.finishBlast()
         return
     end
     local bossWindow=(now-bc.offset)%bc.every<bc.duration and finishedBossCycle~=cycle
